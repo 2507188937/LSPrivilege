@@ -187,9 +187,9 @@ data class LSPrivilegeUiState(
     val strategies: List<StrategySummary> = emptyList(),
     val probeQueue: List<StrategySummary> = emptyList(),
     val selectedStrategyId: String? = null,
-    val activeCapabilities: BackendCapabilities = Cve2026_43499Spec.capabilities,
+    val activeCapabilities: BackendCapabilities = BackendCapabilities.None,
     val profileAllowedRoutes: List<String> = ProfileConfig.Routes,
-    val profileCapabilities: BackendCapabilities = Cve2026_43499Spec.capabilities,
+    val profileCapabilities: BackendCapabilities = BackendCapabilities.None,
 )
 
 enum class DialogType { NONE, LIST, INPUT, CONFIRM, NOTICE }
@@ -915,14 +915,12 @@ private fun ControlPanel(
                     onSelectedIndexChange = actions::onCpuPairSelected,
                 )
             }
-            if (state.activeCapabilities.supportsSafeMode) {
-                SwitchPreference(
-                    checked = state.safeModeEnabled,
-                    onCheckedChange = actions::onSafeModeChanged,
-                    title = stringResource(R.string.safe_mode_label),
-                    summary = stringResource(R.string.safe_mode_summary),
-                )
-            }
+            SwitchPreference(
+                checked = state.safeModeEnabled,
+                onCheckedChange = actions::onSafeModeChanged,
+                title = stringResource(R.string.safe_mode_label),
+                summary = stringResource(R.string.safe_mode_summary),
+            )
             /* PROFILE-SUGGEST-01: the profile suggestion seeds the toggle but no
              * longer hides it; an explicit user choice overrides either way. */
             SwitchPreference(

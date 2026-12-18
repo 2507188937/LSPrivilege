@@ -18,12 +18,22 @@ data class WireSection(
  */
 data class BackendCapabilities(
     val needsCpuPair: Boolean,
-    val supportsSafeMode: Boolean,
     val supportsFallbackRoute: Boolean,
     val supportsOfflineImageExtract: Boolean,
     val supportsLegacyV1Import: Boolean,
     val supportsAutoProbe: Boolean = true,
-)
+) {
+    companion object {
+        /** Empty capabilities when no backend is active or matched. */
+        val None = BackendCapabilities(
+            needsCpuPair = false,
+            supportsFallbackRoute = false,
+            supportsOfflineImageExtract = false,
+            supportsLegacyV1Import = false,
+            supportsAutoProbe = false,
+        )
+    }
+}
 
 enum class FieldValueKind { INT, BOOL, ENUM, TEXT }
 
@@ -95,7 +105,6 @@ object Cve2026_43499Spec : BackendProfileSpec {
     )
     override val capabilities: BackendCapabilities = BackendCapabilities(
         needsCpuPair = true,
-        supportsSafeMode = true,
         supportsFallbackRoute = true,
         supportsOfflineImageExtract = true,
         supportsLegacyV1Import = true,
@@ -148,7 +157,6 @@ class GenericPlaceholderBackendSpec(
 ) : BackendProfileSpec {
     override val capabilities: BackendCapabilities = BackendCapabilities(
         needsCpuPair = false,
-        supportsSafeMode = false,
         supportsFallbackRoute = false,
         supportsOfflineImageExtract = false,
         supportsLegacyV1Import = false,

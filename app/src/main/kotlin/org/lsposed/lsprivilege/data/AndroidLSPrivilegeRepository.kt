@@ -272,11 +272,10 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
     }
 
     private fun mergeCapabilities(queue: List<StrategyCandidate>): BackendCapabilities {
-        if (queue.isEmpty()) return Cve2026_43499Spec.capabilities
+        if (queue.isEmpty()) return BackendCapabilities.None
         val caps = queue.map { BackendRegistry.specFor(it.descriptor.backend).capabilities }
         return BackendCapabilities(
             needsCpuPair = caps.any { it.needsCpuPair },
-            supportsSafeMode = caps.any { it.supportsSafeMode },
             supportsFallbackRoute = caps.any { it.supportsFallbackRoute },
             supportsOfflineImageExtract = caps.any { it.supportsOfflineImageExtract },
             supportsLegacyV1Import = caps.any { it.supportsLegacyV1Import },
@@ -715,7 +714,7 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
             }
 
             else -> {
-                val runtimeBlob = if (safeModeEnabled && backendSpec.capabilities.supportsSafeMode) {
+                val runtimeBlob = if (safeModeEnabled) {
                     NativeProfileDocument.patchSafeMode(profileBlob) ?: profileBlob
                 } else {
                     profileBlob
@@ -724,7 +723,7 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
                 archivedLog("<b> starting UserService")
                 resetRunState(backendSpec.runSteps, backendSpec.kind.token, strategyId)
                 shizukuRunner.run(
-                    pair, safeModeEnabled && backendSpec.capabilities.supportsSafeMode,
+                    pair, safeModeEnabled,
                     forceAttackTest, profileBlob, debugDir,
                     selectedManagerPackage(), archivedLog,
                 ) { step, status ->
@@ -923,7 +922,7 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
                 ?: error("profile is unavailable for $release")
             // v2: safe_mode lives in the meta section; there is no fixed slot
             // offset, so the blob is rescanned and rewritten.
-            if (safeModeEnabled && config.capabilities.supportsSafeMode) {
+            if (safeModeEnabled) {
                 resolvedBlob = NativeProfileDocument.patchSafeMode(resolvedBlob) ?: resolvedBlob
             }
             dumpRuntimeProfile(onLog, writeSidecar, release, pair, resolvedBlob)

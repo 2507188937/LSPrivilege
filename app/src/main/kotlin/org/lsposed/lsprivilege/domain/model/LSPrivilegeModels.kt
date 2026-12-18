@@ -96,7 +96,7 @@ data class KernelSnapshot(
     /** Explicitly locked strategy id, or null for automatic probe queue. */
     val selectedStrategyId: String? = null,
     /** Merged UI capability flags for the active strategy or probe queue. */
-    val activeCapabilities: BackendCapabilities = Cve2026_43499Spec.capabilities,
+    val activeCapabilities: BackendCapabilities = BackendCapabilities.None,
     /** Non-null when a dirty exit was recorded during the current boot_id. */
     val dirtyBootReason: String? = null,
 )

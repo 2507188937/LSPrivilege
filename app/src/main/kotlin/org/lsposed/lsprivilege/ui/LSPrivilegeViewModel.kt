@@ -5,6 +5,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.lsposed.lsprivilege.R
+import org.lsposed.lsprivilege.data.profile.BackendCapabilities
 import org.lsposed.lsprivilege.domain.model.CpuPair
 import org.lsposed.lsprivilege.domain.model.FieldValue
 import org.lsposed.lsprivilege.domain.model.KernelSnapshot
@@ -1120,6 +1121,11 @@ class LSPrivilegeViewModel(
             runCatching { profileController.load(snapshot.kernelRelease, pair) }.getOrNull()
         }
         kernelSnapshot = snapshot
+        val effectiveCapabilities = when {
+            snapshot.probeQueue.isNotEmpty() -> snapshot.activeCapabilities
+            loaded?.hasProfile == true -> loaded.capabilities
+            else -> BackendCapabilities.None
+        }
         mutableState.update {
             it.copy(
                 deviceName = snapshot.deviceName,
@@ -1141,9 +1147,9 @@ class LSPrivilegeViewModel(
                 strategies = snapshot.strategies,
                 probeQueue = snapshot.probeQueue,
                 selectedStrategyId = snapshot.selectedStrategyId,
-                activeCapabilities = snapshot.activeCapabilities,
+                activeCapabilities = effectiveCapabilities,
                 profileAllowedRoutes = loaded?.allowedRoutes ?: ProfileConfig.Routes,
-                profileCapabilities = loaded?.capabilities ?: snapshot.activeCapabilities,
+                profileCapabilities = loaded?.capabilities ?: effectiveCapabilities,
             )
         }
     }
