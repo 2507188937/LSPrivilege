@@ -1,19 +1,19 @@
 @file:Suppress("UnstableApiUsage")
 
 plugins {
-    id("org.jetbrains.kotlin.jvm")
+    alias(libs.plugins.kotlin.jvm)
 }
 
-// Keep this module's output under the repository-root build/ directory.
-layout.buildDirectory.set(rootProject.layout.buildDirectory.dir("profile-core"))
+val repoBuildDir = rootProject.layout.projectDirectory.dir("../build")
+layout.buildDirectory.set(repoBuildDir.dir("profile-core"))
 
 kotlin {
     jvmToolchain(21)
 }
 
 dependencies {
-    implementation("com.typesafe:config:1.4.3")
-    testImplementation("junit:junit:4.13.2")
+    implementation(libs.typesafe.config)
+    testImplementation(libs.junit)
 }
 
 /**
@@ -24,15 +24,15 @@ dependencies {
 tasks.register<JavaExec>("exportKernelProfiles") {
     description = "Serialize bundled HOCON kernel profiles into v2 .bin documents"
     group = "build"
-    val profilesDir = rootProject.layout.projectDirectory.dir("app/src/main/assets/kernel_profiles")
-    val outputDir = rootProject.layout.buildDirectory.dir("kernel-profiles")
+    val profilesDir = rootProject.layout.projectDirectory.dir("src/main/assets/kernel_profiles")
+    val outputDir = repoBuildDir.dir("kernel-profiles")
     inputs.dir(profilesDir)
     outputs.dir(outputDir)
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("org.lsposed.lsprivilege.data.profile.ProfileExporter")
     args(
         profilesDir.asFile.absolutePath,
-        outputDir.get().asFile.absolutePath,
-        outputDir.get().asFile.absolutePath,
+        outputDir.asFile.absolutePath,
+        outputDir.asFile.absolutePath,
     )
 }

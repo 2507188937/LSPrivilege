@@ -1,23 +1,21 @@
 API ?= 35
 
-# Auto-detect NDK
+# Auto-detect NDK (override via NDK_ROOT / ANDROID_NDK_HOME or python3 build.py)
 ifeq ($(OS),Windows_NT)
-  NDK_ROOT ?= $(subst \,/,$(firstword $(wildcard     $(subst \,/,$(LOCALAPPDATA))/Android/Sdk/ndk/*     $(subst \,/,$(ANDROID_HOME))/ndk/*     D:/AndroidSDK/ndk/*)))
+  NDK_ROOT ?= $(subst \,/,$(firstword $(wildcard \
+    $(subst \,/,$(ANDROID_NDK_HOME)) \
+    $(subst \,/,$(ANDROID_NDK_ROOT)) \
+    $(subst \,/,$(LOCALAPPDATA))/Android/Sdk/ndk/* \
+    $(subst \,/,$(ANDROID_HOME))/ndk/*)))
   override NDK_ROOT := $(subst \,/,$(NDK_ROOT))
   PREBUILT := windows-x86_64
-  CLANG_BASE := aarch64-linux-android$(API)-clang
-  CLANGXX_BASE := aarch64-linux-android$(API)-clang++
-  NDK_CC := $(NDK_ROOT)/toolchains/llvm/prebuilt/$(PREBUILT)/bin/$(CLANG_BASE).cmd
-  NDK_CXX := $(NDK_ROOT)/toolchains/llvm/prebuilt/$(PREBUILT)/bin/$(CLANGXX_BASE).cmd
+  NDK_CXX := $(NDK_ROOT)/toolchains/llvm/prebuilt/$(PREBUILT)/bin/aarch64-linux-android$(API)-clang++.cmd
 else
   NDK_ROOT ?= $(or $(ANDROID_NDK_HOME),$(ANDROID_NDK_ROOT))
   UNAME_S := $(shell uname -s)
   PREBUILT := $(if $(filter Darwin,$(UNAME_S)),darwin-x86_64,linux-x86_64)
-  NDK_CC := $(NDK_ROOT)/toolchains/llvm/prebuilt/$(PREBUILT)/bin/aarch64-linux-android$(API)-clang
   NDK_CXX := $(NDK_ROOT)/toolchains/llvm/prebuilt/$(PREBUILT)/bin/aarch64-linux-android$(API)-clang++
 endif
-
-C_SRCS :=
 
 CXX_SRCS := \
   core/main.cpp \
@@ -46,27 +44,22 @@ CXX_SRCS := \
   core/support/run_state.cpp
 
 # Generated output stays in the repository-root build/ directory; this Makefile
-# lives in src/ and is expected to run from there (`make -C src ...`).
+# lives in userspace/ and is expected to run from there (`make -C userspace ...`).
 BUILD_ROOT ?= ../build
 NATIVE_BUILD_DIR := $(BUILD_ROOT)/native
-C_OBJS := $(patsubst %.c,$(NATIVE_BUILD_DIR)/%.o,$(C_SRCS))
-CXX_OBJS := $(patsubst %.cpp,$(NATIVE_BUILD_DIR)/%.o,$(CXX_SRCS))
-OBJS := $(C_OBJS) $(CXX_OBJS)
+OBJS := $(patsubst %.cpp,$(NATIVE_BUILD_DIR)/%.o,$(CXX_SRCS))
 
-# Native interface and target headers also trigger a rebuild.
-HDRS := $(wildcard core/*.h core/*.hpp core/*/*.h core/*/*.hpp)
+# Native interface and target headers (up to 3 levels deep) trigger a rebuild.
+HDRS := $(wildcard core/*.h core/*.hpp core/*/*.h core/*/*.hpp core/*/*/*.h core/*/*/*.hpp)
 
 # Device offsets are selected at runtime from uname -r.
 TARGET_CONFIG ?= kernel/target.h
 
-COMMON_FLAGS := -O2 -flto -Wall -Wextra -Wconversion -Wsign-conversion \
+CXXFLAGS := -O2 -flto -Wall -Wextra -Wconversion -Wsign-conversion \
   -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function \
-  -Icore -DTARGET_CONFIG_H=\"$(TARGET_CONFIG)\"
-CFLAGS := $(COMMON_FLAGS) -std=gnu11
-CXXFLAGS := $(COMMON_FLAGS) -std=c++23 -fno-rtti
+  -Icore -DTARGET_CONFIG_H=\"$(TARGET_CONFIG)\" -std=c++23 -fno-rtti
 LDFLAGS := -fPIE -pie -pthread -flto -static-libstdc++
 
-HOST_CC ?= cc
 HOST_CXX ?= c++
 HOST_CXXFLAGS := -std=c++23 -fno-rtti -Wall -Wextra -Wconversion -Wsign-conversion
 # The size-stripping link flag is spelled differently per linker: Darwin's ld
@@ -81,30 +74,23 @@ HOST_BUILD_DIR := $(BUILD_ROOT)/host-test
 # Every generated artifact stays under build/ so nothing lands in the repo root.
 LSPRIVILEGE_BIN := $(NATIVE_BUILD_DIR)/lsprivilege
 
-.PHONY: all lsprivilege clean product
+.PHONY: all lsprivilege clean
 
 all: lsprivilege
 
 lsprivilege: $(LSPRIVILEGE_BIN)
 
 $(LSPRIVILEGE_BIN): $(OBJS) Makefile
-	@echo "Using NDK compiler: $(NDK_CC)"
 	@echo "Using NDK C++ compiler/linker: $(NDK_CXX)"
 	@echo "Target config: $(TARGET_CONFIG)"
 	@mkdir -p $(dir $@)
 	$(NDK_CXX) $(OBJS) $(LDFLAGS) -o $@
 
-$(NATIVE_BUILD_DIR)/%.o: %.c $(HDRS)
-	@mkdir -p $(dir $@)
-	$(NDK_CC) $(CFLAGS) -c $< -o $@
-
 $(NATIVE_BUILD_DIR)/%.o: %.cpp $(HDRS)
 	@mkdir -p $(dir $@)
 	$(NDK_CXX) $(CXXFLAGS) -c $< -o $@
 
-.PHONY: cpp-link-probe-test target-constants-test native-resource-test native-host-tests host-attack-dataflow-test lint-tidy
-cpp-link-probe-test: $(HOST_BUILD_DIR)/cpp_link_probe_test
-	$(HOST_BUILD_DIR)/cpp_link_probe_test
+.PHONY: target-constants-test native-resource-test native-host-tests host-attack-dataflow-test lint-tidy
 
 target-constants-test: $(HOST_BUILD_DIR)/target_constants_test
 	$(HOST_BUILD_DIR)/target_constants_test
@@ -121,7 +107,7 @@ NATIVE_HOST_TESTS := \
   target_constants_test native_resource_test \
   profile_binary_test futex_hash_test number_parse_test \
   runtime_paths_test handoff_probe_test victim_context_test \
-  run_state_test address_space_test cpp_link_probe_test
+  run_state_test address_space_test
 
 native-host-tests: $(addprefix $(HOST_BUILD_DIR)/,$(NATIVE_HOST_TESTS))
 	@status=0; for test in $^; do $$test || status=1; done; exit $$status
@@ -154,7 +140,6 @@ HOST_ATTACK_DATAFLOW_SOURCES := \
 HOST_ATTACK_DATAFLOW_INCLUDES := -Icore/tests/host/include -Icore/tests/host -Icore \
   -DTARGET_CONFIG_H=\"$(TARGET_CONFIG)\"
 
-.PHONY: host-attack-dataflow-test
 host-attack-dataflow-test: $(HOST_BUILD_DIR)/host_attack_dataflow_test
 	$(HOST_BUILD_DIR)/host_attack_dataflow_test
 
@@ -176,12 +161,6 @@ lint-tidy:
 	    --sysroot=$(NDK_ROOT)/toolchains/llvm/prebuilt/$(PREBUILT)/sysroot \
 	    -DTARGET_CONFIG_H=\"$(TARGET_CONFIG)\" || status=1; \
 	done; exit $$status
-
-$(HOST_BUILD_DIR)/cpp_link_probe_test: core/tests/cpp_link_probe.cpp core/tests/cpp_link_probe.h core/tests/cpp_link_probe_test.c
-	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CC) -std=c11 -Icore -c core/tests/cpp_link_probe_test.c -o $(HOST_BUILD_DIR)/cpp_link_probe_test.o
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore -c core/tests/cpp_link_probe.cpp -o $(HOST_BUILD_DIR)/cpp_link_probe.o
-	$(HOST_CXX) $(HOST_BUILD_DIR)/cpp_link_probe_test.o $(HOST_BUILD_DIR)/cpp_link_probe.o -o $@
 
 $(HOST_BUILD_DIR)/target_constants_test: core/tests/target_constants_test.cpp core/kernel/target.h core/kernel/target_constants.hpp
 	@mkdir -p $(HOST_BUILD_DIR)
@@ -236,6 +215,7 @@ $(HOST_BUILD_DIR)/profile_test: core/tests/profile_test.cpp core/profile/model.h
 	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
 
 $(HOST_BUILD_DIR)/profile_binary_test: core/tests/profile_binary_test.cpp core/profile/binary.cpp core/profile/binary.h core/profile/model.h
+	@mkdir -p $(HOST_BUILD_DIR)
 	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/profile_binary_test.cpp core/profile/binary.cpp -o $@
 
 $(HOST_BUILD_DIR)/payload_builder_test: core/tests/payload_builder_test.cpp core/memory/payload_builder.cpp core/memory/payload_builder.h
@@ -286,10 +266,5 @@ $(HOST_BUILD_DIR)/victim_context_test: core/tests/victim_context_test.cpp core/s
 	@mkdir -p $(HOST_BUILD_DIR)
 	$(HOST_CXX) $(HOST_CXXFLAGS) -pthread -Icore core/tests/victim_context_test.cpp core/session/victim_context.cpp core/support/native_resource.cpp -o $@
 
-product: lsprivilege
-	@echo "=== lsprivilege binary ready: $(LSPRIVILEGE_BIN) ==="
-	@echo "构建 APK: .\gradlew.bat :app:assembleDebug"
-
 clean:
-	rm -f $(LSPRIVILEGE_BIN) lsprivilege
-	rm -rf $(BUILD_ROOT)/native $(BUILD_ROOT)/host
+	rm -rf $(NATIVE_BUILD_DIR) $(HOST_BUILD_DIR)

@@ -6,12 +6,14 @@ import java.util.Locale
 import java.util.Properties
 
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.plugin.compose")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.jvm) apply false
 }
 
-// Keep this module's output under the repository-root build/ directory.
-layout.buildDirectory.set(rootProject.layout.buildDirectory.dir("app"))
+// Keep every module output under the repository-root build/ directory.
+val repoBuildDir = layout.projectDirectory.dir("../build")
+layout.buildDirectory.set(repoBuildDir.dir("app"))
 
 val appName = "LSPrivilege"
 val appVersionName = "1.2"
@@ -36,8 +38,6 @@ val generateBuildInfo = tasks.register("generateBuildInfo") {
     doLast {
         val directory = outputDirectory.get().asFile.resolve("org/lsposed/lsprivilege")
         directory.mkdirs()
-        // CPP-BUILD-02: this task is the only writer of the directory, so any
-        // other file is a stale duplicate that must not reach the Kotlin build.
         directory.listFiles()?.forEach { stale -> if (stale.isFile) stale.delete() }
         val timeMillis = System.currentTimeMillis()
         val label = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
@@ -79,10 +79,14 @@ android {
     sourceSets {
         named("main") {
             kotlin.directories.add(buildInfoSrc.get().asFile.absolutePath)
+            // Native binaries staged by root build.py (never written into src/main/jniLibs).
+            jniLibs.directories.add(repoBuildDir.dir("jniLibs").asFile.absolutePath)
         }
     }
     val properties = Properties()
-    runCatching { properties.load(project.rootProject.file("local.properties").inputStream()) }
+    listOf(file("local.properties"), file("../local.properties"))
+        .firstOrNull { it.isFile }
+        ?.let { f -> runCatching { f.inputStream().use(properties::load) } }
     val keystorePath = (properties.getProperty("KEYSTORE_PATH") ?: System.getenv("KEYSTORE_PATH"))?.trim()?.takeIf { it.isNotEmpty() }
     val keystorePwd = properties.getProperty("KEYSTORE_PASS") ?: System.getenv("KEYSTORE_PASS")
     val alias = properties.getProperty("KEY_ALIAS") ?: System.getenv("KEY_ALIAS")
@@ -166,32 +170,20 @@ tasks.named("preBuild") {
     dependsOn(generateBuildInfo)
 }
 
-/* The arm64 native payload is only needed by the tasks that merge/package the
- * APK/AAB. Keeping it off preBuild means pure JVM unit tests
- * (:app:testDebugUnitTest) no longer build the native binaries, so a developer
- * machine without the NDK / aarch64 Rust target can still run them. */
-tasks.matching { task ->
-    (task.name.startsWith("merge") && task.name.endsWith("JniLibFolders")) ||
-        (task.name.startsWith("merge") && task.name.endsWith("NativeLibs"))
-}.configureEach {
-    dependsOn(rootProject.tasks.named("prepareLSPrivilegeJniLibs"))
-    dependsOn(rootProject.tasks.named("prepareLSPrivilegeExtractJniLibs"))
-}
-
 dependencies {
-    implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("androidx.compose.foundation:foundation:1.12.1")
-    implementation("androidx.compose.material:material-icons-extended:1.7.8")
-    implementation("com.typesafe:config:1.4.9")
-    implementation("org.apache.commons:commons-compress:1.28.0")
-    implementation("dev.rikka.shizuku:api:13.1.5")
-    implementation("dev.rikka.shizuku:provider:13.1.5")
-    implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-nav:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-icons:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-preference:0.9.4")
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.compose.foundation)
+    implementation(libs.androidx.compose.material.icons.extended)
+    implementation(libs.typesafe.config)
+    implementation(libs.commons.compress)
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
+    implementation(libs.miuix.ui)
+    implementation(libs.miuix.nav)
+    implementation(libs.miuix.icons)
+    implementation(libs.miuix.preference)
     implementation(project(":profile-core"))
 
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.robolectric:robolectric:4.17")
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
 }

@@ -28,5 +28,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "LSPrivilege"
-include(":app")
 include(":profile-core")

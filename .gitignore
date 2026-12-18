@@ -1,21 +1,11 @@
-/lsprivilege
 local.properties
 .gradle/
 .idea/
 .kotlin/
-cmake-build-*/
 *.iml
-app/build/
-liblsprivilege.so
-libextract.so
 build/
-/.build/
-.DS_Store
-__pycache__
-/devices
 target/
+.DS_Store
+__pycache__/
 *.jks
 *.keystore
-/.codex/
-/src/.codex/config.toml
-/lsprivilege *

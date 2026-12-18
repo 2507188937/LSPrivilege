@@ -1,7 +1,5 @@
 # Native core
 
-[中文](README_ZH.md)
-
 LSPrivilege compiles each supported frontend/backend/middleware combination as a `Pipeline<Frontend, Backend, Middleware>`. The resolved profile selects the combination at runtime.
 
 ## Components
@@ -35,19 +33,19 @@ LSPrivilege compiles each supported frontend/backend/middleware combination as a
 | `kernel/` | Target ABI, constants, and offset tables. |
 | `support/` | Result and RAII helpers, time, and fatal errors. |
 | `kernelsnitch/` | Kernel-address discovery. |
-| `tests/` | Host fixed-vector, lifecycle, contract, and C/C++ link tests. Test probes are excluded from production. |
+| `tests/` | Host fixed-vector, lifecycle, contract, and attack-dataflow tests. Test helpers are excluded from production. |
 
 ## Build boundaries and checks
 
-The catalogue, contracts, policies, and pipeline headers compile on the host. Keep Android execution in route/backend units guarded by `__ANDROID__` or compiled only by the Android build. Includes are relative to `src/core`, such as `"route/tcp_zerocopy_route.h"`.
+The catalogue, contracts, policies, and pipeline headers compile on the host. Keep Android execution in route/backend units guarded by `__ANDROID__` or compiled only by the Android build. Includes are relative to `userspace/core`, such as `"route/tcp_zerocopy_route.h"`.
 
 ```sh
-make -C src native-host-tests
-make -C src lsprivilege
-make -C src lint-tidy
+python3 build.py native
+python3 build.py test --native
+python3 build.py lint
 ```
 
-The NDK build produces `build/native/lsprivilege` and must have no warnings. `lint-tidy` must report zero findings. For attack-path changes, also compare the attack functions and run the [device gates](../../docs/development/engineering-standards.md):
+The NDK build produces `build/native/lsprivilege` with zero warnings and zero `clang-tidy` findings. For attack-path changes, compare disassembly and verify on a real device (see `AGENTS.md`):
 
 ```sh
 python3 tools/cmp_disasm.py <baseline> build/native/lsprivilege

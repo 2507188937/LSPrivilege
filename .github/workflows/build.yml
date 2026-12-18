@@ -20,7 +20,7 @@ env:
 
 jobs:
   build-apk:
-    name: Build APK
+    name: Build & Verify
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -46,14 +46,10 @@ jobs:
             build/extract
           key: cargo-${{ runner.os }}-${{ hashFiles('tools/extract_rs/Cargo.lock') }}
 
-      - name: Test extractor
-        working-directory: tools/extract_rs
-        run: |
-          cargo test --release --features http
-          cargo build --release --features http
-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-home-cache-cleanup: true
 
       - name: Cache ONDK
         id: ondk-cache
@@ -73,90 +69,77 @@ jobs:
       - name: Link ONDK Rust toolchain
         run: rustup toolchain link ondk "${{ runner.temp }}/ondk/toolchains/rust"
 
+      - name: Run unit tests and clang-tidy
+        env:
+          ONDK_HOME: ${{ runner.temp }}/ondk
+        run: |
+          python3 build.py test --features http --no-daemon
+          python3 build.py lint
+
       - name: Decode Android signing key
         if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-        run: echo ${{ secrets.SIGNING_KEY }} | base64 -d > keystore.jks
+        run: echo "${{ secrets.SIGNING_KEY }}" | base64 -d > "${{ github.workspace }}/keystore.jks"
 
-      - name: Build LSPrivilege binary
+      - name: Build Release APK and native payloads
+        env:
+          ONDK_HOME: ${{ runner.temp }}/ondk
+          KEYSTORE_PATH: ${{ github.workspace }}/keystore.jks
+          KEYSTORE_PASS: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          export ANDROID_NDK_HOME="${{ runner.temp }}/ondk"
-          export NDK_ROOT="$ANDROID_NDK_HOME"
-          make -C src lsprivilege
-          "${{ runner.temp }}/ondk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-all build/native/lsprivilege || true
+          python3 build.py apk --release --no-daemon
 
-      - name: Build Release APK
+      - name: Build CLI extractors (Linux & Android HTTP) and export profiles
+        env:
+          ONDK_HOME: ${{ runner.temp }}/ondk
         run: |
-          export ONDK_HOME="${{ runner.temp }}/ondk"
-          export ANDROID_NDK_HOME="$ONDK_HOME"
-          export NDK_ROOT="$ONDK_HOME"
-          export KEYSTORE_PATH="../keystore.jks"
-          export KEYSTORE_PASS="${{ secrets.KEY_STORE_PASSWORD }}"
-          export KEY_ALIAS="${{ secrets.ALIAS }}"
-          export KEY_PASSWORD="${{ secrets.KEY_PASSWORD }}"
-          ./gradlew :app:assembleRelease --no-daemon
+          python3 build.py extract --features http
+          python3 build.py extract --android --features http --no-stage
+          python3 build.py profiles --no-daemon
 
-      - name: Strip LSPrivilege binary
+      - name: Stage release artifacts
         run: |
-          "${{ runner.temp }}/ondk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-all build/native/lsprivilege || true
-
-      - name: Rename Release APK
-        run: mv build/app/outputs/apk/release/*.apk LSPrivilege-release.apk
-
-      - name: Prepare extractor binaries
-        run: |
-          cp build/extract/release/lsprivilege-extract tools/extract_rs/lsprivilege-extract-linux-x86_64
-
-          export CC_aarch64_linux_android="${{ runner.temp }}/ondk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang"
-          export AR_aarch64_linux_android="${{ runner.temp }}/ondk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-          export RUSTC_BOOTSTRAP=1
-          export RUSTFLAGS="-C force-unwind-tables=no -C link-arg=-Wl,--icf=all"
-          cargo +ondk build --release --target aarch64-linux-android --features http --manifest-path tools/extract_rs/Cargo.toml --target-dir build/extract \
-            -Z build-std=std,panic_abort -Z build-std-features=optimize_for_size
-          cp build/extract/aarch64-linux-android/release/lsprivilege-extract tools/extract_rs/lsprivilege-extract-android-arm64
-
-      - name: Export kernel profiles (PRIV1)
-        run: ./gradlew exportKernelProfiles --no-daemon
-
-      - name: Package kernel profiles
-        run: |
-          cd build/kernel-profiles
-          zip -r "$GITHUB_WORKSPACE/LSPrivilege-kernel-profiles.zip" .
-          unzip -l "$GITHUB_WORKSPACE/LSPrivilege-kernel-profiles.zip" | tail -5
+          mkdir -p build/dist
+          cp build/app/outputs/apk/release/*.apk build/dist/LSPrivilege-release.apk
+          cp build/jniLibs/arm64-v8a/liblsprivilege.so build/dist/lsprivilege
+          cp build/extract/release/lsprivilege-extract build/dist/lsprivilege-extract-linux-x86_64
+          cp build/extract/aarch64-linux-android/release/lsprivilege-extract build/dist/lsprivilege-extract-android-arm64
+          (cd build/kernel-profiles && zip -r "$GITHUB_WORKSPACE/build/dist/LSPrivilege-kernel-profiles.zip" .)
 
       - name: Upload Release APK
         uses: actions/upload-artifact@v7
         with:
           name: LSPrivilege-release
-          path: LSPrivilege-release.apk
+          path: build/dist/LSPrivilege-release.apk
           archive: false
 
       - name: Upload kernel profiles
         uses: actions/upload-artifact@v7
         with:
           name: LSPrivilege-kernel-profiles
-          path: LSPrivilege-kernel-profiles.zip
+          path: build/dist/LSPrivilege-kernel-profiles.zip
           archive: false
 
       - name: Upload LSPrivilege binary
         uses: actions/upload-artifact@v7
         with:
           name: lsprivilege
-          path: build/native/lsprivilege
+          path: build/dist/lsprivilege
           archive: false
 
       - name: Upload Extractor Linux
         uses: actions/upload-artifact@v7
         with:
           name: lsprivilege-extract-linux-x86_64
-          path: tools/extract_rs/lsprivilege-extract-linux-x86_64
+          path: build/dist/lsprivilege-extract-linux-x86_64
           archive: false
 
       - name: Upload Extractor Android
         uses: actions/upload-artifact@v7
         with:
           name: lsprivilege-extract-android-arm64
-          path: tools/extract_rs/lsprivilege-extract-android-arm64
+          path: build/dist/lsprivilege-extract-android-arm64
           archive: false
 
   build-extractor-macos:
@@ -181,20 +164,19 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('tools/extract_rs/Cargo.lock') }}
 
       - name: Build macOS universal binary
-        working-directory: tools/extract_rs
         run: |
-          cargo build --release --features http --target aarch64-apple-darwin
-          cargo build --release --features http --target x86_64-apple-darwin
-          mkdir -p bin
-          lipo -create -output bin/lsprivilege-extract-macos-universal \
-            ../../build/extract/aarch64-apple-darwin/release/lsprivilege-extract \
-            ../../build/extract/x86_64-apple-darwin/release/lsprivilege-extract
+          cargo build --manifest-path tools/extract_rs/Cargo.toml --target-dir build/extract --release --features http --target aarch64-apple-darwin
+          cargo build --manifest-path tools/extract_rs/Cargo.toml --target-dir build/extract --release --features http --target x86_64-apple-darwin
+          mkdir -p build/dist
+          lipo -create -output build/dist/lsprivilege-extract-macos-universal \
+            build/extract/aarch64-apple-darwin/release/lsprivilege-extract \
+            build/extract/x86_64-apple-darwin/release/lsprivilege-extract
 
       - name: Upload Extractor macOS
         uses: actions/upload-artifact@v7
         with:
           name: lsprivilege-extract-macos-universal
-          path: tools/extract_rs/bin/lsprivilege-extract-macos-universal
+          path: build/dist/lsprivilege-extract-macos-universal
           archive: false
 
   build-extractor-windows:
@@ -218,17 +200,16 @@ jobs:
 
       - name: Build Windows binary
         shell: bash
-        working-directory: tools/extract_rs
         run: |
-          cargo build --release --features http
-          mkdir -p bin
-          cp ../../build/extract/release/lsprivilege-extract.exe bin/lsprivilege-extract-windows-x86_64.exe
+          python3 build.py extract --features http
+          mkdir -p build/dist
+          cp build/extract/release/lsprivilege-extract.exe build/dist/lsprivilege-extract-windows-x86_64.exe
 
       - name: Upload Extractor Windows
         uses: actions/upload-artifact@v7
         with:
           name: lsprivilege-extract-windows-x86_64
-          path: tools/extract_rs/bin/lsprivilege-extract-windows-x86_64.exe
+          path: build/dist/lsprivilege-extract-windows-x86_64.exe
           archive: false
 
   prerelease:
@@ -269,10 +250,7 @@ jobs:
           COMMIT_COUNT=$(git rev-list --count HEAD)
           COMMIT_MSG=$(git log -1 --pretty=%B)
 
-          export VERSION_NAME
-          export SHORT_HASH
-          export COMMIT_COUNT
-          export COMMIT_MSG
+          export VERSION_NAME SHORT_HASH COMMIT_COUNT COMMIT_MSG
 
           python3 - <<'PY'
           import os
@@ -301,7 +279,7 @@ jobs:
               "#### Files",
               "- `LSPrivilege-release.apk`: LSPrivilege Android Application",
               "- `lsprivilege`: Standalone LSPrivilege native binary (Android arm64-v8a)",
-              "- `LSPrivilege-kernel-profiles.zip`: Bundled kernel profiles (HOCON)",
+              "- `LSPrivilege-kernel-profiles.zip`: Bundled kernel profiles (PRIV1 binary)",
               "- `lsprivilege-extract-android-arm64`: Kernel offset extractor CLI (Android arm64-v8a)",
               "- `lsprivilege-extract-linux-x86_64`: Kernel offset extractor CLI (Linux x86_64)",
               "- `lsprivilege-extract-macos-universal`: Kernel offset extractor CLI (macOS Universal arm64 + x86_64)",
@@ -312,10 +290,8 @@ jobs:
               checksums,
               "```",
           ]
-          notes = "\n".join(lines) + "\n"
-
           with open("release-notes.md", "w", encoding="utf-8") as f:
-              f.write(notes)
+              f.write("\n".join(lines) + "\n")
           PY
 
       - name: Update Git Tag
