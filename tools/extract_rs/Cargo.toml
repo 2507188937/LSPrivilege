@@ -33,7 +33,6 @@ http = ["payload-extract/http-rustls"]
 
 [dev-dependencies]
 lz4_flex = "0.14"
-prost = "0.14"
 
 [profile.release]
 opt-level = "z"
