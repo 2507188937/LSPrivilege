@@ -10,14 +10,26 @@ import androidx.core.net.toUri
 import org.lsposed.lsprivilege.BuildConfig
 import org.lsposed.lsprivilege.BuildInfo
 import org.lsposed.lsprivilege.data.ManagerScanner
+import org.lsposed.lsprivilege.data.ota.OtaPayloadExtractor
+import org.lsposed.lsprivilege.data.profile.BackendCapabilities
+import org.lsposed.lsprivilege.data.profile.BackendRegistry
+import org.lsposed.lsprivilege.data.profile.Cve2026_43499Spec
+import org.lsposed.lsprivilege.data.profile.DeviceFacts
+import org.lsposed.lsprivilege.data.profile.ProbeOrchestrator
+import org.lsposed.lsprivilege.data.profile.ProbeOutcome
+import org.lsposed.lsprivilege.data.profile.StrategyCandidate
+import org.lsposed.lsprivilege.data.profile.StrategyDescriptor
+import org.lsposed.lsprivilege.data.profile.StrategyRanker
+import org.lsposed.lsprivilege.data.profile.StrategyTier
 import org.lsposed.lsprivilege.domain.model.CpuPair
 import org.lsposed.lsprivilege.domain.model.DebugSettings
 import org.lsposed.lsprivilege.domain.model.KernelSnapshot
 import org.lsposed.lsprivilege.domain.model.OffsetCandidate
-import org.lsposed.lsprivilege.data.ota.OtaPayloadExtractor
 import org.lsposed.lsprivilege.domain.model.OffsetImportResult
 import org.lsposed.lsprivilege.domain.model.ParseResult
 import org.lsposed.lsprivilege.domain.model.ProfileConfig
+import org.lsposed.lsprivilege.domain.model.StrategySummary
+import org.lsposed.lsprivilege.domain.model.SupportState
 import org.lsposed.lsprivilege.domain.model.UserProfileFile
 import org.lsposed.lsprivilege.domain.repository.LSPrivilegeRepository
 import org.lsposed.lsprivilege.domain.repository.ProfileConfigController
@@ -50,6 +62,14 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
         const val PrefDebugExportLocation = "debug_export_location"
         const val PrefDebugKernelLogEnabled = "debug_kernel_log_enabled"
         const val PrefDebugProfileOverrides = "debug_profile_overrides"
+        const val PrefSelectedStrategyId = "selected_strategy_id"
+        const val PrefLastSucceededStrategyId = "last_succeeded_strategy_id"
+        const val PrefLastSucceededRelease = "last_succeeded_release"
+
+        /* Dirty-exit lock scoped to /proc/sys/kernel/random/boot_id. */
+        const val DirtyBootFileName = ".lsprivilege_dirty_boot.json"
+        /** Clean preflight rejection exit code (safe to advance probe queue). */
+        const val CleanSkipExitCode = 6
 
         /* U01-S14: per-run KernelSU log name; the resolved path travels to
          * the native process via LSPRIVILEGE_KSU_LOG. */
@@ -150,17 +170,45 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
 
     override suspend fun snapshot(): KernelSnapshot {
         val release = System.getProperty("os.version", "unknown").orEmpty()
+        val socName = resolveSocName()
+        val facts = currentDeviceFacts(release, socName)
+        val evaluated = evaluateStrategies(facts)
+        val pinned = selectedStrategyId()
+        val queue = StrategyRanker.buildQueue(evaluated, pinned)
+        val summaries = evaluated.map { candidate ->
+            StrategySummary.fromCandidate(
+                candidate = candidate,
+                capabilities = BackendRegistry.specFor(candidate.descriptor.backend).capabilities,
+            )
+        }
+        val queueSummaries = queue.map { candidate ->
+            StrategySummary.fromCandidate(
+                candidate = candidate,
+                capabilities = BackendRegistry.specFor(candidate.descriptor.backend).capabilities,
+            )
+        }
+        val dirtyRecord = activeDirtyBootRecord()
+        val exactMatch = isKernelSupported()
+        val hasGenericMatch = queue.any { it.descriptor.tier != StrategyTier.EXACT_VERIFIED }
+        val supportState = when {
+            dirtyRecord != null -> SupportState.DIRTY_REBOOT_REQUIRED
+            exactMatch -> SupportState.EXACT_MATCH
+            hasGenericMatch -> SupportState.GENERIC_AVAILABLE
+            else -> SupportState.UNSUPPORTED
+        }
+        val activeCapabilities = mergeCapabilities(queue)
         /* PROFILE-SUGGEST-01: recommend_shizuku is a suggestion. It seeds the
          * toggle until the user makes an explicit choice, which then overrides
          * it in both directions. */
         val recommendShizuku = release in builtinProfiles.recommendShizuku ||
-            importedOffsetsRecommendShizuku(release)
+            importedOffsetsRecommendShizuku(release) ||
+            queue.firstOrNull()?.descriptor?.recommendShizuku == true
         val shizukuActive = if (shizukuPreferenceSet) shizukuEnabled else recommendShizuku
         return KernelSnapshot(
             deviceName = resolveDeviceName(),
             kernelRelease = release,
-            socName = resolveSocName(),
-            kernelSupported = isKernelSupported(),
+            socName = socName,
+            kernelSupported = exactMatch || hasGenericMatch,
             cpuPairs = cpuPairs.toList(),
             cpuPairLabels = cpuPairLabels.toList(),
             selectedCpuPair = selectedCpuPair,
@@ -170,7 +218,106 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
             shizukuEnabled = shizukuActive,
             shizukuStatus = if (shizukuActive) shizukuRunner.status()
             else org.lsposed.lsprivilege.domain.model.ShizukuStatus.NOT_REQUIRED,
+            supportState = supportState,
+            strategies = summaries,
+            probeQueue = queueSummaries,
+            selectedStrategyId = pinned,
+            activeCapabilities = activeCapabilities,
+            dirtyBootReason = dirtyRecord?.reason?.takeIf { it.isNotBlank() }
+                ?: dirtyRecord?.let { "dirty exit (${it.strategyId.ifBlank { release }})" },
         )
+    }
+
+    override fun selectedStrategyId(): String? =
+        preferences.getString(PrefSelectedStrategyId, null)?.takeIf { it.isNotBlank() }
+
+    override fun selectStrategy(strategyId: String?) {
+        preferences.edit {
+            if (strategyId.isNullOrBlank()) remove(PrefSelectedStrategyId)
+            else putString(PrefSelectedStrategyId, strategyId)
+        }
+    }
+
+    private fun currentDeviceFacts(release: String, socName: String): DeviceFacts = DeviceFacts(
+        unameRelease = release,
+        sdkInt = Build.VERSION.SDK_INT,
+        securityPatch = Build.VERSION.SECURITY_PATCH.orEmpty(),
+        brand = Build.BRAND.orEmpty(),
+        socName = socName,
+    )
+
+    private fun lastSucceededStrategyFor(release: String): String? {
+        val savedRelease = preferences.getString(PrefLastSucceededRelease, null)
+        if (savedRelease != release) return null
+        return preferences.getString(PrefLastSucceededStrategyId, null)?.takeIf { it.isNotBlank() }
+    }
+
+    private fun recordSucceededStrategy(release: String, strategyId: String) {
+        preferences.edit {
+            putString(PrefLastSucceededRelease, release)
+            putString(PrefLastSucceededStrategyId, strategyId)
+        }
+    }
+
+    private fun evaluateStrategies(facts: DeviceFacts): List<StrategyCandidate> {
+        val all = buildList {
+            addAll(builtinProfiles.strategyDescriptors())
+            addAll(userProfileStore.strategyDescriptors())
+        }
+        return StrategyRanker.evaluateAll(
+            descriptors = all,
+            facts = facts,
+            lastSucceededId = lastSucceededStrategyFor(facts.unameRelease),
+        )
+    }
+
+    private fun mergeCapabilities(queue: List<StrategyCandidate>): BackendCapabilities {
+        if (queue.isEmpty()) return Cve2026_43499Spec.capabilities
+        val caps = queue.map { BackendRegistry.specFor(it.descriptor.backend).capabilities }
+        return BackendCapabilities(
+            needsCpuPair = caps.any { it.needsCpuPair },
+            supportsSafeMode = caps.any { it.supportsSafeMode },
+            supportsFallbackRoute = caps.any { it.supportsFallbackRoute },
+            supportsOfflineImageExtract = caps.any { it.supportsOfflineImageExtract },
+            supportsLegacyV1Import = caps.any { it.supportsLegacyV1Import },
+            supportsAutoProbe = caps.any { it.supportsAutoProbe },
+        )
+    }
+
+    private fun dirtyBootFile(): File = File(filesDir, DirtyBootFileName)
+
+    private fun activeDirtyBootRecord(): DirtyBootRecord? {
+        val file = dirtyBootFile()
+        if (!file.isFile) return null
+        val bootId = DirtyBootStateCodec.readCurrentBootId() ?: return null
+        val text = runCatching { file.readText(StandardCharsets.UTF_8) }.getOrNull()
+        val active = DirtyBootStateCodec.activeForBoot(text, bootId)
+        if (active == null) {
+            // Boot id changed (device rebooted) or corrupt record: clear automatically.
+            runCatching { file.delete() }
+        }
+        return active
+    }
+
+    private fun markDirtyBoot(strategyId: String, reason: String) {
+        val bootId = DirtyBootStateCodec.readCurrentBootId() ?: return
+        val record = DirtyBootRecord(
+            bootId = bootId,
+            strategyId = strategyId,
+            reason = reason,
+            recordedAt = System.currentTimeMillis(),
+        )
+        runCatching {
+            FileOutputStream(dirtyBootFile()).use { out ->
+                out.write(DirtyBootStateCodec.encode(record).toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+                out.fd.sync()
+            }
+        }
+    }
+
+    private fun clearDirtyBoot() {
+        runCatching { dirtyBootFile().delete() }
     }
 
     override fun selectCpuPair(index: Int) {
@@ -408,50 +555,180 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
 
     override suspend fun runExploit(pair: CpuPair, onLog: (String) -> Unit): Int =
         withDebugAttackLog("direct", onLog) { archivedLog, debugDir, writeSidecar ->
-            runExploitBinary(pair, "liblsprivilege.so", archivedLog, debugDir, writeSidecar)
+            runOrchestratedExploit(pair, useShizuku = false, archivedLog, debugDir, writeSidecar)
         }
 
-    override suspend fun runExploitWithShizuku(pair: CpuPair, onLog: (String) -> Unit): Int {
-        return withDebugAttackLog("shizuku", onLog) { archivedLog, debugDir, writeSidecar ->
-            archivedLog("<s> resolving profile")
-            val release = System.getProperty("os.version", "").orEmpty()
-            val config = profileController.load(release, pair)
-            val profileBlob = profileController.nativeDocument(config)
-            archivedLog(
-                "<s> profile resolved hasProfile=${config.hasProfile} " +
-                    "blob=${profileBlob?.size ?: 0} invalid=${config.invalidPaths.size}",
+    override suspend fun runExploitWithShizuku(pair: CpuPair, onLog: (String) -> Unit): Int =
+        withDebugAttackLog("shizuku", onLog) { archivedLog, debugDir, writeSidecar ->
+            runOrchestratedExploit(pair, useShizuku = true, archivedLog, debugDir, writeSidecar)
+        }
+
+    private suspend fun runOrchestratedExploit(
+        pair: CpuPair,
+        useShizuku: Boolean,
+        archivedLog: (String) -> Unit,
+        debugDir: String?,
+        writeSidecar: (String, ByteArray) -> Boolean,
+    ): Int {
+        val release = System.getProperty("os.version", "").orEmpty()
+        activeDirtyBootRecord()?.let { dirty ->
+            archivedLog("<s> blocked: previous dirty exit (${dirty.reason}); reboot required")
+            return 1
+        }
+        val facts = currentDeviceFacts(release, resolveSocName())
+        val queue = StrategyRanker.buildQueue(evaluateStrategies(facts), selectedStrategyId())
+        val hasManualOverride =
+            profileController.activeBuiltinRelease() != null || profileController.activeUserProfile() != null
+        // Preserve existing single-profile execution whenever a manual builtin/user override is active
+        // or no generic multi-strategy queue was resolved.
+        if (hasManualOverride || queue.size <= 1) {
+            val single = queue.firstOrNull()?.descriptor
+            val exitCode = executeSingleAttempt(
+                descriptor = single,
+                release = release,
+                pair = pair,
+                useShizuku = useShizuku,
+                archivedLog = archivedLog,
+                debugDir = debugDir,
+                writeSidecar = writeSidecar,
             )
-            when {
-                !config.hasProfile || profileBlob == null -> {
-                    archivedLog("<s> error: profile is unavailable for $release")
-                    1
-                }
+            if (exitCode == 0) {
+                clearDirtyBoot()
+                if (single != null) recordSucceededStrategy(release, single.id)
+            } else if (exitCode != CleanSkipExitCode) {
+                markDirtyBoot(single?.id ?: release, "exit code $exitCode")
+            }
+            return exitCode
+        }
 
-                config.invalidPaths.isNotEmpty() -> {
-                    archivedLog(
-                        "<s> error: profile has ${config.invalidPaths.size} invalid field(s): " +
-                            config.invalidPaths.take(6).joinToString(),
-                    )
-                    1
-                }
+        val session = ProbeOrchestrator.runQueue(
+            queue = queue,
+            onAttemptStart = { index, total, candidate ->
+                archivedLog(
+                    "<k> [probe ${index + 1}/$total] ${candidate.descriptor.title} " +
+                        "(${candidate.descriptor.backend.token})",
+                )
+            },
+            onAttemptFinished = { index, total, record ->
+                when (val outcome = record.outcome) {
+                    ProbeOutcome.Succeeded ->
+                        archivedLog("<k> [probe ${index + 1}/$total] succeeded")
 
-                else -> {
-                    /* Mirror the UserService patch so the dumped blob is the
-                     * effective one native will actually receive. */
-                    val runtimeBlob = if (safeModeEnabled) {
-                        NativeProfileDocument.patchSafeMode(profileBlob) ?: profileBlob
-                    } else {
-                        profileBlob
-                    }
-                    dumpRuntimeProfile(archivedLog, writeSidecar, release, pair, runtimeBlob)
-                    archivedLog("<b> starting UserService")
-                    resetRunState()
-                    shizukuRunner.run(
-                        pair, safeModeEnabled, forceAttackTest, profileBlob, debugDir,
-                        selectedManagerPackage(), archivedLog,
-                    ) { step, status ->
-                        if (status == "disabled") clearRunState() else applyRunStatus(step, status)
-                    }
+                    is ProbeOutcome.CleanSkip ->
+                        archivedLog("<k> [probe ${index + 1}/$total] skipped cleanly: ${outcome.reason}")
+
+                    is ProbeOutcome.CleanFailure ->
+                        archivedLog("<k> [probe ${index + 1}/$total] clean failure: ${outcome.reason}")
+
+                    is ProbeOutcome.DirtyFailure ->
+                        archivedLog("<k> [probe ${index + 1}/$total] dirty failure: ${outcome.reason}")
+                }
+            },
+        ) { candidate ->
+            val code = executeSingleAttempt(
+                descriptor = candidate.descriptor,
+                release = release,
+                pair = pair,
+                useShizuku = useShizuku,
+                archivedLog = archivedLog,
+                debugDir = debugDir,
+                writeSidecar = writeSidecar,
+            )
+            when (code) {
+                0 -> ProbeOutcome.Succeeded
+                CleanSkipExitCode -> ProbeOutcome.CleanSkip("preflight rejected (exit $code)")
+                else -> ProbeOutcome.DirtyFailure(code, "exit code $code")
+            }
+        }
+        val winner = session.succeeded
+        return when {
+            winner != null -> {
+                clearDirtyBoot()
+                recordSucceededStrategy(release, winner.descriptor.id)
+                0
+            }
+
+            session.abortedDirty -> {
+                val last = session.attempts.lastOrNull()
+                val reason = (last?.outcome as? ProbeOutcome.DirtyFailure)?.reason ?: "dirty exit"
+                markDirtyBoot(last?.candidate?.descriptor?.id ?: release, reason)
+                archivedLog("<s> probe chain halted: dirty exit recorded; reboot required")
+                session.exitCode
+            }
+
+            else -> session.exitCode
+        }
+    }
+
+    private suspend fun executeSingleAttempt(
+        descriptor: StrategyDescriptor?,
+        release: String,
+        pair: CpuPair,
+        useShizuku: Boolean,
+        archivedLog: (String) -> Unit,
+        debugDir: String?,
+        writeSidecar: (String, ByteArray) -> Boolean,
+    ): Int {
+        val config = if (descriptor != null && descriptor.schemaVersion >= 2) {
+            profileController.loadStrategy(descriptor, release, pair)
+        } else {
+            profileController.load(release, pair)
+        }
+        val profileBlob = profileController.nativeDocument(config)
+        val backendSpec = BackendRegistry.specFor(
+            descriptor?.backend ?: org.lsposed.lsprivilege.data.component.BackendKind.Cve2026_43499,
+        )
+        val strategyId = descriptor?.id ?: config.profileId
+
+        if (!useShizuku) {
+            return runExploitBinary(
+                pair = pair,
+                binaryName = "liblsprivilege.so",
+                config = config,
+                profileBlob = profileBlob,
+                runSteps = backendSpec.runSteps,
+                backendToken = backendSpec.kind.token,
+                strategyId = strategyId,
+                onLog = archivedLog,
+                debugDir = debugDir,
+                writeSidecar = writeSidecar,
+            )
+        }
+
+        archivedLog("<s> resolving profile")
+        archivedLog(
+            "<s> profile resolved hasProfile=${config.hasProfile} " +
+                "blob=${profileBlob?.size ?: 0} invalid=${config.invalidPaths.size}",
+        )
+        return when {
+            !config.hasProfile || profileBlob == null -> {
+                archivedLog("<s> error: profile is unavailable for $release")
+                CleanSkipExitCode
+            }
+
+            config.invalidPaths.isNotEmpty() -> {
+                archivedLog(
+                    "<s> error: profile has ${config.invalidPaths.size} invalid field(s): " +
+                        config.invalidPaths.take(6).joinToString(),
+                )
+                CleanSkipExitCode
+            }
+
+            else -> {
+                val runtimeBlob = if (safeModeEnabled && backendSpec.capabilities.supportsSafeMode) {
+                    NativeProfileDocument.patchSafeMode(profileBlob) ?: profileBlob
+                } else {
+                    profileBlob
+                }
+                dumpRuntimeProfile(archivedLog, writeSidecar, release, pair, runtimeBlob)
+                archivedLog("<b> starting UserService")
+                resetRunState(backendSpec.runSteps, backendSpec.kind.token, strategyId)
+                shizukuRunner.run(
+                    pair, safeModeEnabled && backendSpec.capabilities.supportsSafeMode,
+                    forceAttackTest, profileBlob, debugDir,
+                    selectedManagerPackage(), archivedLog,
+                ) { step, status ->
+                    if (status == "disabled") clearRunState() else applyRunStatus(step, status)
                 }
             }
         }
@@ -464,9 +741,17 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
 
     private val runStateLock = Any()
     private var runSteps: LinkedHashMap<String, String> = LinkedHashMap()
+    private var runBackendToken: String =
+        org.lsposed.lsprivilege.data.component.BackendKind.Cve2026_43499.token
+    private var runStrategyId: String? = null
 
     private fun persistRunStateLocked() {
-        val json = RunStateCodec.encode(runSteps, System.currentTimeMillis())
+        val json = RunStateCodec.encode(
+            steps = runSteps,
+            updatedAt = System.currentTimeMillis(),
+            backend = runBackendToken,
+            strategyId = runStrategyId,
+        )
         runCatching {
             FileOutputStream(File(filesDir, RunStateFileName)).use { out ->
                 out.write(json.toByteArray(StandardCharsets.UTF_8))
@@ -476,9 +761,15 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
         }
     }
 
-    private fun resetRunState() = synchronized(runStateLock) {
+    private fun resetRunState(
+        steps: List<String> = RunStateCodec.Steps,
+        backendToken: String = org.lsposed.lsprivilege.data.component.BackendKind.Cve2026_43499.token,
+        strategyId: String? = null,
+    ) = synchronized(runStateLock) {
+        runBackendToken = backendToken
+        runStrategyId = strategyId
         runSteps = LinkedHashMap<String, String>().apply {
-            RunStateCodec.Steps.forEach { put(it, RunStateCodec.NotStarted) }
+            steps.forEach { put(it, RunStateCodec.NotStarted) }
         }
         persistRunStateLocked()
     }
@@ -585,6 +876,11 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
     private suspend fun runExploitBinary(
         pair: CpuPair,
         binaryName: String,
+        config: ProfileConfig,
+        profileBlob: ByteArray?,
+        runSteps: List<String>,
+        backendToken: String,
+        strategyId: String,
         onLog: (String) -> Unit,
         debugDir: String?,
         writeSidecar: (String, ByteArray) -> Boolean,
@@ -607,10 +903,9 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
             val nativeLog = File(workDir, NativeLogFileName)
             nativeLog.writeText("")
             val release = System.getProperty("os.version", "").orEmpty()
-            val config = profileController.load(release, pair)
             onLog(
                 "<k> profile: hasProfile=${config.hasProfile} " +
-                    "invalid=${config.invalidPaths.size} release=$release",
+                    "invalid=${config.invalidPaths.size} release=$release backend=$backendToken",
             )
             if (!config.hasProfile) {
                 error(
@@ -624,14 +919,14 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
                         config.invalidPaths.take(6).joinToString(),
                 )
             }
-            var profileBlob = profileController.nativeDocument(config)
+            var resolvedBlob = profileBlob
                 ?: error("profile is unavailable for $release")
             // v2: safe_mode lives in the meta section; there is no fixed slot
             // offset, so the blob is rescanned and rewritten.
-            if (safeModeEnabled) {
-                profileBlob = NativeProfileDocument.patchSafeMode(profileBlob) ?: profileBlob
+            if (safeModeEnabled && config.capabilities.supportsSafeMode) {
+                resolvedBlob = NativeProfileDocument.patchSafeMode(resolvedBlob) ?: resolvedBlob
             }
-            dumpRuntimeProfile(onLog, writeSidecar, release, pair, profileBlob)
+            dumpRuntimeProfile(onLog, writeSidecar, release, pair, resolvedBlob)
             val ksuOffset = AtomicLong()
             val nativeOffset = AtomicLong()
             val processRef = AtomicReference<Process?>(null)
@@ -679,13 +974,13 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
                     if (ksud != null) environment()["LSPRIVILEGE_KSUD"] = ksud.absolutePath
                 }
             onLog("<b> starting native: ${binary.absolutePath}")
-            resetRunState()
+            resetRunState(runSteps, backendToken, strategyId)
             try {
                 val nativeCode = runProcess(
                     command,
                     onLog = {},
                     captureOutput = false,
-                    stdin = profileBlob,
+                    stdin = resolvedBlob,
                     frameStdin = true,
                     onProcess = { processRef.set(it) },
                 )

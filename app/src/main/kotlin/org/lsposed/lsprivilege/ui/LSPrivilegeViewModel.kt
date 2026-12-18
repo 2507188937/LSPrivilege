@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.lsposed.lsprivilege.R
 import org.lsposed.lsprivilege.domain.model.CpuPair
+import org.lsposed.lsprivilege.domain.model.FieldValue
 import org.lsposed.lsprivilege.domain.model.KernelSnapshot
 import org.lsposed.lsprivilege.domain.model.LogTone
 import org.lsposed.lsprivilege.domain.model.OffsetImportResult
@@ -13,6 +14,7 @@ import org.lsposed.lsprivilege.domain.model.ParseResult
 import org.lsposed.lsprivilege.domain.model.ProfileConfig
 import org.lsposed.lsprivilege.domain.model.ProfileFieldNode
 import org.lsposed.lsprivilege.domain.model.ShizukuStatus
+import org.lsposed.lsprivilege.domain.model.SupportState
 import org.lsposed.lsprivilege.domain.repository.LSPrivilegeRepository
 import org.lsposed.lsprivilege.domain.repository.ProfileConfigController
 import org.lsposed.lsprivilege.domain.usecase.FormatLogUseCase
@@ -166,6 +168,8 @@ class LSPrivilegeViewModel(
                 profileInvalidPaths = config.invalidPaths,
                 profileRoute = config.route,
                 profileFallback = config.fallbackTo,
+                profileAllowedRoutes = config.allowedRoutes,
+                profileCapabilities = config.capabilities,
                 activeBuiltinProfile = profileController.activeBuiltinRelease(),
                 activeUserProfile = profileController.activeUserProfile(),
                 customCpuPair = customCpuPairOf(config),
@@ -186,17 +190,27 @@ class LSPrivilegeViewModel(
 
     /** Route edits are draft-only; saving the session commits them. */
     fun onRouteChanged(index: Int) {
-        val route = ProfileConfig.Routes.getOrNull(index - 1)
+        val allowed = state.value.profileAllowedRoutes
+        val route = allowed.getOrNull(index - 1)
         if (route == state.value.profileRoute) return
         mutableState.update { it.copy(profileRoute = route) }
     }
 
-    /** index 0 disables the fallback; the rest map to ProfileConfig.Routes. */
+    /** index 0 disables the fallback; the rest map to the active backend's allowed routes. */
     fun onFallbackChanged(index: Int) {
-        val fallback = if (index <= 0) "none" else ProfileConfig.Routes.getOrNull(index - 1)
+        val allowed = state.value.profileAllowedRoutes
+        val fallback = if (index <= 0) "none" else allowed.getOrNull(index - 1)
         val current = state.value.profileFallback
         if (fallback == current || (fallback == "none" && current == null)) return
         mutableState.update { it.copy(profileFallback = fallback) }
+    }
+
+    /** index 0 selects automatic probe queue; 1..N locks to one runnable strategy. */
+    fun selectStrategy(index: Int) {
+        val runnable = state.value.strategies.filter { it.runnable }
+        val chosen = if (index <= 0) null else runnable.getOrNull(index - 1)?.id
+        repository.selectStrategy(chosen)
+        viewModelScope.launch { refreshSnapshot() }
     }
 
     /** General edits are draft-only; saving the session commits them. */
@@ -575,12 +589,23 @@ class LSPrivilegeViewModel(
         /* General edits share the execution.* tree paths. The advanced rebuild
          * replaces the whole override entry, so the drafts must be merged in or
          * the general edits would be dropped. */
+        val leafByPath = flattenLeaves(mutableState.value.profileOverrideRoots).associateBy { it.path }
         val drafts = mutableState.value.profileOverrideEditing +
                 mutableState.value.executionEditing
-        val advanced = drafts.mapNotNull { (path, text) ->
-            text.trim().toLongOrNull()?.let { value -> path to value }
-        }.toMap()
-        return runCatching { session.updateAdvanced(release, pair, advanced) }.getOrNull()
+        val advanced = linkedMapOf<String, Any?>()
+        for ((path, text) in drafts) {
+            val trimmed = text.trim()
+            when (leafByPath[path]?.typedValue) {
+                is FieldValue.BoolVal -> when (trimmed.lowercase()) {
+                    "true", "1" -> advanced[path] = true
+                    "false", "0" -> advanced[path] = false
+                }
+
+                is FieldValue.TextVal -> if (trimmed.isNotEmpty()) advanced[path] = trimmed
+                else -> trimmed.toLongOrNull()?.let { value -> advanced[path] = value }
+            }
+        }
+        return runCatching { session.updateAdvancedTyped(release, pair, advanced) }.getOrNull()
     }
 
     /**
@@ -786,11 +811,20 @@ class LSPrivilegeViewModel(
                 profileOverrideRoots = config.roots,
                 profileOverrideEditing = if (preserveEditing) state.profileOverrideEditing
                 else flattenLeaves(config.roots).associate { field ->
-                    field.path to (field.value?.toString() ?: "")
+                    val rendered = when (val tv = field.typedValue) {
+                        is FieldValue.IntVal -> tv.value.toString()
+                        is FieldValue.BoolVal -> tv.value.toString()
+                        is FieldValue.EnumVal -> tv.value
+                        is FieldValue.TextVal -> tv.value
+                        FieldValue.Unset -> field.value?.toString() ?: ""
+                    }
+                    field.path to rendered
                 },
                 profileInvalidPaths = config.invalidPaths,
                 profileRoute = config.route,
                 profileFallback = config.fallbackTo,
+                profileAllowedRoutes = config.allowedRoutes,
+                profileCapabilities = config.capabilities,
                 activeBuiltinProfile = profileController.activeBuiltinRelease(),
                 activeUserProfile = profileController.activeUserProfile(),
             )
@@ -870,7 +904,12 @@ class LSPrivilegeViewModel(
     fun onProfileInvalid() {
         val state = state.value
         val messageRes = when {
-            !state.executionHasProfile -> R.string.run_blocked_no_profile
+            state.supportState == SupportState.DIRTY_REBOOT_REQUIRED ->
+                R.string.kernel_dirty_reboot_toast
+
+            !state.executionHasProfile && state.probeQueue.isEmpty() ->
+                R.string.run_blocked_no_profile
+
             state.shizukuEnabled && state.shizukuStatus != ShizukuStatus.READY ->
                 R.string.run_blocked_shizuku
 
@@ -895,6 +934,10 @@ class LSPrivilegeViewModel(
 
     private fun runExploit() {
         val snapshot = kernelSnapshot ?: return
+        if (snapshot.supportState == SupportState.DIRTY_REBOOT_REQUIRED) {
+            send(LSPrivilegeEffect.Toast(R.string.kernel_dirty_reboot_toast))
+            return
+        }
         if (!snapshot.kernelSupported) {
             if (beginOperation()) {
                 appendLog("result: exploit chain unsupported by this kernel")
@@ -907,17 +950,20 @@ class LSPrivilegeViewModel(
             onStatusClick()
             return
         }
-        val pair = snapshot.cpuPairs.getOrNull(snapshot.selectedCpuPair) ?: return
+        val pair = snapshot.cpuPairs.getOrNull(snapshot.selectedCpuPair) ?: CpuPair(0, 1)
         if (!beginOperation()) return
         send(LSPrivilegeEffect.KeepScreenAwake(true))
         appendLog("==== start ${if (useShizuku) "Shizuku/V20" else "base"} ====")
-        appendLog("cpu pair: ${snapshot.cpuPairLabels.getOrElse(snapshot.selectedCpuPair) { pair.toString() }}")
+        if (snapshot.activeCapabilities.needsCpuPair) {
+            appendLog("cpu pair: ${snapshot.cpuPairLabels.getOrElse(snapshot.selectedCpuPair) { pair.toString() }}")
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val code = runExploitUseCase(pair, useShizuku, ::appendLog)
                 appendLog(if (code == 0) "result: exploit completed" else "result: exploit failed (exit code=$code)")
                 appendLog("exit code=$code")
             } finally {
+                refreshSnapshot()
                 endOperation()
                 send(LSPrivilegeEffect.KeepScreenAwake(false))
             }
@@ -1090,6 +1136,14 @@ class LSPrivilegeViewModel(
                 executionHasProfile = loaded?.hasProfile ?: false,
                 customCpuPair = loaded?.let(::customCpuPairOf),
                 selectedManagerPackage = repository.selectedManagerPackage(),
+                supportState = snapshot.supportState,
+                dirtyBootReason = snapshot.dirtyBootReason,
+                strategies = snapshot.strategies,
+                probeQueue = snapshot.probeQueue,
+                selectedStrategyId = snapshot.selectedStrategyId,
+                activeCapabilities = snapshot.activeCapabilities,
+                profileAllowedRoutes = loaded?.allowedRoutes ?: ProfileConfig.Routes,
+                profileCapabilities = loaded?.capabilities ?: snapshot.activeCapabilities,
             )
         }
     }

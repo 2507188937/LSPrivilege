@@ -60,9 +60,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.lsposed.lsprivilege.R
 import org.lsposed.lsprivilege.data.ManagerScanner
+import org.lsposed.lsprivilege.data.profile.BackendCapabilities
+import org.lsposed.lsprivilege.data.profile.Cve2026_43499Spec
 import org.lsposed.lsprivilege.domain.model.CpuPair
 import org.lsposed.lsprivilege.domain.model.ExecutionFieldValue
+import org.lsposed.lsprivilege.domain.model.ProfileConfig
 import org.lsposed.lsprivilege.domain.model.ProfileFieldNode
+import org.lsposed.lsprivilege.domain.model.StrategySummary
+import org.lsposed.lsprivilege.domain.model.SupportState
 import org.lsposed.lsprivilege.domain.model.ShizukuStatus
 import org.lsposed.lsprivilege.domain.model.UserProfileFile
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -177,6 +182,14 @@ data class LSPrivilegeUiState(
     val managerCandidates: List<ManagerScanner.Candidate> = emptyList(),
     val selectedManagerPackage: String? = null,
     val managerPickerVisible: Boolean = false,
+    val supportState: SupportState = SupportState.UNSUPPORTED,
+    val dirtyBootReason: String? = null,
+    val strategies: List<StrategySummary> = emptyList(),
+    val probeQueue: List<StrategySummary> = emptyList(),
+    val selectedStrategyId: String? = null,
+    val activeCapabilities: BackendCapabilities = Cve2026_43499Spec.capabilities,
+    val profileAllowedRoutes: List<String> = ProfileConfig.Routes,
+    val profileCapabilities: BackendCapabilities = Cve2026_43499Spec.capabilities,
 )
 
 enum class DialogType { NONE, LIST, INPUT, CONFIRM, NOTICE }
@@ -195,6 +208,7 @@ interface LSPrivilegeActions {
     fun onParseOta()
     fun onParseImage()
     fun onCpuPairSelected(index: Int)
+    fun onStrategySelected(index: Int)
     fun onSafeModeChanged(enabled: Boolean)
     fun onForceAttackTestChanged(enabled: Boolean)
     fun onShizukuChanged(enabled: Boolean)
@@ -805,13 +819,16 @@ private fun MainContent(
             )
         }
         item(key = "run") {
+            val dirtyBlocked = state.supportState == SupportState.DIRTY_REBOOT_REQUIRED
+            val genericRunnable = state.supportState == SupportState.GENERIC_AVAILABLE &&
+                state.probeQueue.isNotEmpty()
+            val runnable = !dirtyBlocked &&
+                (genericRunnable || (state.kernelSupported && state.executionHasProfile)) &&
+                (!state.shizukuEnabled || state.shizukuStatus == ShizukuStatus.READY)
             RunButton(
                 running = state.running,
-                supported = state.kernelSupported &&
-                        state.executionHasProfile &&
-                        (!state.shizukuEnabled ||
-                                state.shizukuStatus == ShizukuStatus.READY),
-                profileValid = state.profileInvalidPaths.isEmpty(),
+                supported = runnable,
+                profileValid = !dirtyBlocked && (genericRunnable || state.profileInvalidPaths.isEmpty()),
                 labelRes = R.string.action_run,
                 onClick = actions::onRun,
                 onBlockedClick = actions::onProfileInvalid,
@@ -829,9 +846,12 @@ private fun ControlPanel(
 ) {
     Column(modifier = modifier) {
         ActivationStatusCard(
+            supportState = state.supportState,
+            dirtyBootReason = state.dirtyBootReason,
+            genericCount = state.probeQueue.size,
             supported = state.kernelSupported,
-            profileAvailable = state.executionHasProfile,
-            profileValid = state.profileInvalidPaths.isEmpty(),
+            profileAvailable = state.executionHasProfile || state.probeQueue.isNotEmpty(),
+            profileValid = state.supportState == SupportState.GENERIC_AVAILABLE || state.profileInvalidPaths.isEmpty(),
             shizukuEnabled = state.shizukuEnabled,
             shizukuStatus = state.shizukuStatus,
             onParametersClick = actions::onOpenParameters,
@@ -847,6 +867,28 @@ private fun ControlPanel(
                 .padding(top = 12.dp),
         )
         Card(modifier = modifier.padding(top = 12.dp)) {
+            val runnableStrategies = state.strategies.filter { it.runnable }
+            if (runnableStrategies.size > 1 ||
+                runnableStrategies.any { it.tier != org.lsposed.lsprivilege.data.profile.StrategyTier.EXACT_VERIFIED }
+            ) {
+                val strategyItems = buildList {
+                    add(DropdownItem(icon = null, title = stringResource(R.string.strategy_auto, runnableStrategies.size)))
+                    runnableStrategies.forEach { item ->
+                        add(DropdownItem(icon = null, title = item.title))
+                    }
+                }
+                val selectedIdx = state.selectedStrategyId?.let { id ->
+                    val idx = runnableStrategies.indexOfFirst { it.id == id }
+                    if (idx >= 0) idx + 1 else 0
+                } ?: 0
+                OverlaySpinnerPreference(
+                    title = stringResource(R.string.strategy_label),
+                    items = strategyItems,
+                    selectedIndex = selectedIdx,
+                    showValue = true,
+                    onSelectedIndexChange = actions::onStrategySelected,
+                )
+            }
             val chosenLabel = state.managerCandidates
                 .firstOrNull { it.packageName == state.selectedManagerPackage }
                 ?.label
@@ -856,7 +898,7 @@ private fun ControlPanel(
                 summary = chosenLabel ?: stringResource(R.string.manager_summary_auto),
                 onClick = actions::onOpenManagerPicker,
             )
-            if (state.cpuPairLabels.isNotEmpty()) {
+            if (state.activeCapabilities.needsCpuPair && state.cpuPairLabels.isNotEmpty()) {
                 val customPair = state.customCpuPair
                 val customSummary = customPair?.let {
                     stringResource(
@@ -873,12 +915,14 @@ private fun ControlPanel(
                     onSelectedIndexChange = actions::onCpuPairSelected,
                 )
             }
-            SwitchPreference(
-                checked = state.safeModeEnabled,
-                onCheckedChange = actions::onSafeModeChanged,
-                title = stringResource(R.string.safe_mode_label),
-                summary = stringResource(R.string.safe_mode_summary),
-            )
+            if (state.activeCapabilities.supportsSafeMode) {
+                SwitchPreference(
+                    checked = state.safeModeEnabled,
+                    onCheckedChange = actions::onSafeModeChanged,
+                    title = stringResource(R.string.safe_mode_label),
+                    summary = stringResource(R.string.safe_mode_summary),
+                )
+            }
             /* PROFILE-SUGGEST-01: the profile suggestion seeds the toggle but no
              * longer hides it; an explicit user choice overrides either way. */
             SwitchPreference(
@@ -912,6 +956,9 @@ private fun ControlPanel(
 
 @Composable
 private fun ActivationStatusCard(
+    supportState: SupportState,
+    dirtyBootReason: String?,
+    genericCount: Int,
     supported: Boolean,
     profileAvailable: Boolean,
     profileValid: Boolean,
@@ -921,10 +968,32 @@ private fun ActivationStatusCard(
     onShizukuClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val dirtyReboot = supportState == SupportState.DIRTY_REBOOT_REQUIRED
+    val genericMode = supportState == SupportState.GENERIC_AVAILABLE
     val accessReady = !shizukuEnabled || shizukuStatus == ShizukuStatus.READY
-    val ready = supported && profileAvailable && profileValid && accessReady
-    val missing = !supported || !profileAvailable
+    val ready = !dirtyReboot && supported && profileAvailable && profileValid && accessReady
+    val missing = !dirtyReboot && (!supported || !profileAvailable)
     val (backgroundColor, title, icon) = when {
+        dirtyReboot -> Triple(
+            when {
+                MiuixTheme.isDynamicColor -> MiuixTheme.colorScheme.errorContainer
+                isSystemInDarkTheme() -> Color(0xFF4A1919)
+                else -> Color(0xFFFFE0E0)
+            },
+            R.string.kernel_dirty_reboot_title,
+            Icons.Rounded.ErrorOutline,
+        )
+
+        ready && genericMode -> Triple(
+            when {
+                MiuixTheme.isDynamicColor -> MiuixTheme.colorScheme.primaryContainer
+                isSystemInDarkTheme() -> Color(0xFF1A2F42)
+                else -> Color(0xFFDCEEFF)
+            },
+            R.string.kernel_generic_available,
+            Icons.Rounded.CheckCircleOutline,
+        )
+
         ready -> Triple(
             when {
                 MiuixTheme.isDynamicColor -> MiuixTheme.colorScheme.secondaryContainer
@@ -951,21 +1020,29 @@ private fun ActivationStatusCard(
             Icons.Rounded.ErrorOutline,
         )
     }
-    val summary = when {
-        ready && shizukuEnabled -> R.string.kernel_profile_ready_shizuku
-        ready -> R.string.kernel_profile_ready
-        !supported -> R.string.kernel_unsupported_summary
-        !profileAvailable -> R.string.kernel_profile_required_summary
-        !profileValid -> R.string.kernel_profile_invalid_summary
-        shizukuStatus == ShizukuStatus.PERMISSION_REQUIRED ->
-            R.string.shizuku_status_permission_required
+    val summaryText = when {
+        dirtyReboot -> buildString {
+            append(stringResource(R.string.kernel_dirty_reboot_summary))
+            if (!dirtyBootReason.isNullOrBlank()) {
+                append(" (").append(dirtyBootReason).append(')')
+            }
+        }
 
-        else -> R.string.shizuku_status_not_running
+        ready && genericMode -> stringResource(R.string.kernel_generic_available_summary, genericCount.coerceAtLeast(1))
+        ready && shizukuEnabled -> stringResource(R.string.kernel_profile_ready_shizuku)
+        ready -> stringResource(R.string.kernel_profile_ready)
+        !supported -> stringResource(R.string.kernel_unsupported_summary)
+        !profileAvailable -> stringResource(R.string.kernel_profile_required_summary)
+        !profileValid -> stringResource(R.string.kernel_profile_invalid_summary)
+        shizukuStatus == ShizukuStatus.PERMISSION_REQUIRED ->
+            stringResource(R.string.shizuku_status_permission_required)
+
+        else -> stringResource(R.string.shizuku_status_not_running)
     }
-    val action = if (supported && profileAvailable && profileValid && !accessReady) {
-        onShizukuClick
-    } else {
-        onParametersClick
+    val action = when {
+        dirtyReboot -> onParametersClick
+        supported && profileAvailable && profileValid && !accessReady -> onShizukuClick
+        else -> onParametersClick
     }
     Card(
         modifier = modifier,
@@ -983,17 +1060,20 @@ private fun ActivationStatusCard(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (MiuixTheme.isDynamicColor) {
-                    when (icon) {
-                        Icons.Rounded.CheckCircleOutline -> MiuixTheme.colorScheme.primary.copy(alpha = 0.8f)
-                        Icons.Rounded.RemoveCircleOutline ->
+                    when {
+                        dirtyReboot -> MiuixTheme.colorScheme.error.copy(alpha = 0.85f)
+                        icon == Icons.Rounded.CheckCircleOutline -> MiuixTheme.colorScheme.primary.copy(alpha = 0.8f)
+                        icon == Icons.Rounded.RemoveCircleOutline ->
                             MiuixTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
 
                         else -> MiuixTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)
                     }
                 } else {
-                    when (icon) {
-                        Icons.Rounded.CheckCircleOutline -> Color(0xFF36D167)
-                        Icons.Rounded.RemoveCircleOutline -> Color(0xFFF5A623)
+                    when {
+                        dirtyReboot -> Color(0xFFE53935)
+                        ready && genericMode -> Color(0xFF2196F3)
+                        icon == Icons.Rounded.CheckCircleOutline -> Color(0xFF36D167)
+                        icon == Icons.Rounded.RemoveCircleOutline -> Color(0xFFF5A623)
                         else -> Color(0xFFF72727)
                     }
                 },
@@ -1012,7 +1092,7 @@ private fun ActivationStatusCard(
                 )
                 Spacer(modifier = Modifier.height(1.dp))
                 Text(
-                    text = stringResource(summary),
+                    text = summaryText,
                     fontSize = 15.sp,
                 )
             }

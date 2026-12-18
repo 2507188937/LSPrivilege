@@ -26,6 +26,17 @@ interface ProfileConfigController {
         values: Map<String, Long>,
     ): ProfileConfig
 
+    /** Persists typed advanced edits (numbers, booleans, text) and returns the new config. */
+    suspend fun updateAdvancedTyped(
+        release: String,
+        pair: CpuPair,
+        values: Map<String, Any?>,
+    ): ProfileConfig = updateAdvanced(
+        release = release,
+        pair = pair,
+        values = values.mapNotNull { (k, v) -> (v as? Number)?.toLong()?.let { k to it } }.toMap(),
+    )
+
     /** Drops every general and advanced override for the release. */
     suspend fun reset(release: String, pair: CpuPair): ProfileConfig
 

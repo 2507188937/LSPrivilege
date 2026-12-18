@@ -266,4 +266,11 @@ Substituí-los pelos novos valores?"</string>
 <string name="w3_shizuku_hint_enable">Habilitar</string>
 <string name="w3_shizuku_hint_message">A última execução falhou no estágio de desvio do seccomp W3. A execução via Shizuku (shell uid, sem seccomp) ignora isso.</string>
 <string name="w3_shizuku_hint_title">Habilitar Shizuku?</string>
+<string name="kernel_dirty_reboot_title">Reinicialização necessária</string>
+<string name="kernel_dirty_reboot_summary">A tentativa anterior terminou em estado sujo nesta inicialização. Reinicie antes de tentar novamente.</string>
+<string name="kernel_dirty_reboot_toast">A execução anterior terminou em estado sujo; reinicie o dispositivo primeiro.</string>
+<string name="kernel_generic_available">Estratégia genérica disponível</string>
+<string name="kernel_generic_available_summary">Sem perfil exato; %1$d estratégia(s) genérica(s) pronta(s) para testar.</string>
+<string name="strategy_label">Estratégia</string>
+<string name="strategy_auto">Automático (%1$d disponíveis)</string>
 </resources>

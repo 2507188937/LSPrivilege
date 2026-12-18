@@ -4,12 +4,19 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
 import androidx.core.net.toUri
+import org.lsposed.lsprivilege.data.component.BackendKind
+import org.lsposed.lsprivilege.data.component.FrontendKind
+import org.lsposed.lsprivilege.data.profile.BackendRegistry
 import org.lsposed.lsprivilege.data.profile.CpuPairView
+import org.lsposed.lsprivilege.data.profile.Cve2026_43499Spec
 import org.lsposed.lsprivilege.data.profile.ProfileMerger
 import org.lsposed.lsprivilege.data.profile.ProfileResolver
+import org.lsposed.lsprivilege.data.profile.SchemaNormalizer
+import org.lsposed.lsprivilege.data.profile.StrategyDescriptor
 import org.lsposed.lsprivilege.data.route.RouteKind
 import org.lsposed.lsprivilege.domain.model.CpuPair
 import org.lsposed.lsprivilege.domain.model.ExecutionFieldValue
+import org.lsposed.lsprivilege.domain.model.FieldValue
 import org.lsposed.lsprivilege.domain.model.ProfileConfig
 import org.lsposed.lsprivilege.domain.model.ProfileFieldNode
 import org.lsposed.lsprivilege.domain.repository.ProfileConfigController
@@ -46,37 +53,124 @@ internal class AndroidProfileConfigController(
     private val lock = Any()
     private var cachedRelease: String? = null
     private var cachedProfile: Profile? = null
+    private var cachedNativeBytes: ByteArray? = null
 
     override suspend fun load(release: String, pair: CpuPair): ProfileConfig {
         val deviceRelease = release
         val advanced = readAdvancedOverride(deviceRelease)
         val full = resolveCurrent(deviceRelease, pair, advanced, includeImported = true)
         if (full == null) {
-            cache(deviceRelease, null)
+            cache(deviceRelease, null, null)
             return ProfileConfig(release = deviceRelease, hasProfile = false)
         }
         val baseline = resolveCurrent(deviceRelease, pair, null, includeImported = false) ?: full
-        val route = routeNameOf(full)
-        val fallbackTo = fallbackTargetOf(full)
-        val invalidPaths = validateProfileFields(full, route, fallbackTo) +
+        return buildProfileConfig(deviceRelease, deviceRelease, full, baseline, advanced)
+    }
+
+    /** Loads a normalized v1/v2 [StrategyDescriptor] (including generic strategies without fixed release). */
+    fun loadStrategy(
+        descriptor: StrategyDescriptor,
+        deviceRelease: String,
+        pair: CpuPair?,
+    ): ProfileConfig {
+        val overrideKey = descriptor.id
+        val advanced = readAdvancedOverride(overrideKey)
+        val spec = BackendRegistry.specFor(descriptor.backend)
+        val tuningExecution = readExecutionTuning()?.get("execution").asValueMap()
+        val routePresets = ProfileConfig.Routes
+            .mapNotNull { route -> readExecutionRoute(route)?.let { route to it } }
+            .toMap()
+        val rawBase = descriptor.rawProfile?.copyValue().asValueMap() ?: return ProfileConfig(
+            release = deviceRelease,
+            hasProfile = false,
+            profileId = descriptor.id,
+        )
+        val cpuView = if (spec.capabilities.needsCpuPair && pair != null) {
+            CpuPairView(pair.primary, pair.consumer)
+        } else {
+            null
+        }
+        val baseline = ProfileMerger.resolveMerged(
+            deviceRelease = deviceRelease,
+            builtin = rawBase.copyValue().asValueMap(),
+            imported = null,
+            overrides = null,
+            tuningExecution = tuningExecution,
+            pair = cpuView,
+            routePresets = routePresets,
+        )
+        val full = ProfileMerger.resolveMerged(
+            deviceRelease = deviceRelease,
+            builtin = rawBase,
+            imported = null,
+            overrides = advanced.copyValue().asValueMap(),
+            tuningExecution = tuningExecution,
+            pair = cpuView,
+            routePresets = routePresets,
+        )
+        return buildProfileConfig(deviceRelease, overrideKey, full, baseline, advanced, descriptor)
+    }
+
+    private fun buildProfileConfig(
+        deviceRelease: String,
+        profileId: String,
+        full: ValueMap,
+        baseline: ValueMap,
+        advanced: ValueMap,
+        explicitDescriptor: StrategyDescriptor? = null,
+    ): ProfileConfig {
+        val schemaVersion = SchemaNormalizer.schemaVersionOf(full)
+        val pipeline = full["pipeline"].asValueMap()
+        val backend = explicitDescriptor?.backend ?: BackendKind.fromToken(
+            (pipeline?.get("backend") as? String) ?: (full["backend"] as? String),
+        ) ?: BackendKind.Cve2026_43499
+        val spec = BackendRegistry.specFor(backend)
+        val frontend = explicitDescriptor?.frontend ?: FrontendKind.fromToken(
+            (pipeline?.get("frontend") as? String) ?: (full["frontend"] as? String),
+        ) ?: spec.defaultFrontend
+        val route = explicitDescriptor?.route?.token ?: routeNameOf(full)
+        val fallbackTo = explicitDescriptor?.fallbackRoute?.token ?: fallbackTargetOf(full)
+
+        val invalidPaths = if (backend == BackendKind.Cve2026_43499) {
+            validateProfileFields(full, route, fallbackTo) +
+                ProfileResolver.validateMerged(full, route, fallbackTo).mapTo(mutableSetOf()) { it.fieldPath }
+        } else {
             ProfileResolver.validateMerged(full, route, fallbackTo).mapTo(mutableSetOf()) { it.fieldPath }
-        /* Invalid fields missing from the resolved document still get a row,
-         * otherwise the run stays blocked with no red field to fix. */
+        }
         materializeInvalidPaths(full, invalidPaths)
-        /* The editor shows every field of the active route plus the shared
-         * geometry, so a field the profile did not carry appears as an
-         * editable `null` row instead of being invisible. */
-        val complete = completeProfileFields(full, route, fallbackTo)
+        val complete = if (backend == BackendKind.Cve2026_43499) {
+            completeProfileFields(full, route, fallbackTo)
+        } else {
+            full
+        }
         val roots = buildTree(complete, "", baseline, advanced)
-        cache(deviceRelease, buildNativeDocument(deviceRelease, full))
+        val nativeDoc = if (backend == BackendKind.Cve2026_43499) {
+            buildNativeDocument(deviceRelease, full)
+        } else {
+            null
+        }
+        val nativeBytes = nativeDoc?.toBinary() ?: explicitDescriptor?.let { desc ->
+            NativeProfileDocument.fromStrategy(
+                descriptor = desc,
+                runtimeRelease = deviceRelease,
+                resolvedProfile = full,
+            ) { path -> ProfileResolver.nativeValue(full, route, fallbackTo, path) }.toBinary()
+        }
+        cache(deviceRelease, nativeDoc, nativeBytes)
         return ProfileConfig(
             release = deviceRelease,
             hasProfile = true,
             roots = roots,
-            general = generalFields(full, baseline, route, fallbackTo),
+            general = generalFields(full, baseline, route, fallbackTo, spec.generalExecutionPaths),
             route = route,
             fallbackTo = fallbackTo,
             invalidPaths = invalidPaths,
+            profileId = profileId,
+            schemaVersion = schemaVersion,
+            backend = backend.token,
+            frontend = frontend.token,
+            allowedRoutes = spec.allowedRoutes.map { it.token },
+            capabilities = spec.capabilities,
         )
     }
 
@@ -323,6 +417,12 @@ internal class AndroidProfileConfigController(
         release: String,
         pair: CpuPair,
         values: Map<String, Long>,
+    ): ProfileConfig = updateAdvancedTyped(release, pair, values)
+
+    override suspend fun updateAdvancedTyped(
+        release: String,
+        pair: CpuPair,
+        values: Map<String, Any?>,
     ): ProfileConfig {
         /* Rebuild the sparse override from scratch: only values that differ from
          * the baseline survive, so untouched fields (including stale entries
@@ -332,11 +432,16 @@ internal class AndroidProfileConfigController(
             val rebuilt = valueMapOf()
             for ((path, value) in values) {
                 if (path.isEmpty() || path == "release" ||
-                    path.startsWith("execution.selected_cpus")
+                    path.startsWith("execution.selected_cpus") ||
+                    value == null
                 ) {
                     continue
                 }
-                if (value != baseline.getLongAt(path)) rebuilt.setValueAt(path, value)
+                val differs = when (value) {
+                    is Number -> value.toLong() != baseline.getLongAt(path)
+                    else -> value != baseline.getValueAt(path)
+                }
+                if (differs) rebuilt.setValueAt(path, value)
             }
             /* The advanced editor carries neither the fallback choice nor the
              * selected CPUs (and may drop a route branch the baseline already
@@ -503,7 +608,11 @@ internal class AndroidProfileConfigController(
     }
 
     override fun nativeDocument(config: ProfileConfig): ByteArray? = synchronized(lock) {
-        if (cachedRelease == config.release) cachedProfile?.toBinary() else null
+        if (cachedRelease == config.release) {
+            cachedNativeBytes ?: cachedProfile?.toBinary()
+        } else {
+            null
+        }
     }
 
     /** Builds the single resolved authority native consumes at run time. */
@@ -538,7 +647,8 @@ internal class AndroidProfileConfigController(
         includeImported: Boolean,
     ): ValueMap? = runCatching {
         val index = readIndex() ?: return@runCatching null
-        require((index["schema_version"] as? Number)?.toInt() == 1) { "unsupported profile schema" }
+        val indexVersion = SchemaNormalizer.schemaVersionOf(index)
+        require(SchemaNormalizer.isSupportedVersion(indexVersion)) { "unsupported profile schema" }
         val builtinEntry = findProfile(index["profiles"].asValueList(), profileRelease)
         val imported = if (includeImported) {
             userProfiles.loadEntry(deviceRelease, activeUserProfile())
@@ -552,7 +662,8 @@ internal class AndroidProfileConfigController(
             (HoconSupport.parseValue(readAsset("$BuiltinDirectory/$path")).asValueMap()
                 ?: error("profile is not an object"))
                 .also {
-                    require((it["schema_version"] as? Number)?.toInt() == 1) { "unsupported profile schema" }
+                    val v = SchemaNormalizer.schemaVersionOf(it)
+                    require(SchemaNormalizer.isSupportedVersion(v)) { "unsupported profile schema" }
                     require(it["release"] == entry["release"]) {
                         "profile index release mismatch"
                     }
@@ -664,6 +775,7 @@ internal class AndroidProfileConfigController(
         baseline: ValueMap,
         route: String?,
         fallbackTo: String?,
+        basePaths: List<String> = ProfileConfig.GeneralPaths,
     ): List<ExecutionFieldValue> {
         fun read(root: ValueMap, path: String): Long? = if (path.startsWith("execution.")) {
             root["execution"].asValueMap()?.getLongAt(path.removePrefix("execution."))
@@ -675,7 +787,7 @@ internal class AndroidProfileConfigController(
          * declared fallback's, so the editor never offers another route's
          * knobs. Both route groups are filled into `execution.routes` during
          * resolution, so the keys come straight from the HOCON. */
-        val paths = ProfileConfig.GeneralPaths +
+        val paths = basePaths +
             routeTuningPaths(profile, route) +
             routeTuningPaths(profile, fallbackTo?.takeIf { it != "none" && it != route })
         return paths.map { path ->
@@ -766,12 +878,36 @@ internal class AndroidProfileConfigController(
                     path != "recommend_shizuku"
                 ) {
                     val overrideValue = override.getLongAt(path)
+                    val longVal = value.toLong()
                     leaves += ProfileFieldNode(
                         path = path,
                         name = key,
-                        value = value.toLong(),
+                        value = longVal,
                         overridden = overrideValue != null &&
                             overrideValue != baseline.getLongAt(path),
+                        typedValue = FieldValue.IntVal(longVal),
+                    )
+                }
+
+                value is Boolean -> if (path.startsWith("config.") || path.startsWith("strategy.")) {
+                    val overrideValue = override.getValueAt(path) as? Boolean
+                    leaves += ProfileFieldNode(
+                        path = path,
+                        name = key,
+                        value = if (value) 1L else 0L,
+                        overridden = overrideValue != null && overrideValue != baseline.getValueAt(path),
+                        typedValue = FieldValue.BoolVal(value),
+                    )
+                }
+
+                value is String -> if (path.startsWith("config.")) {
+                    val overrideValue = override.getValueAt(path) as? String
+                    leaves += ProfileFieldNode(
+                        path = path,
+                        name = key,
+                        value = null,
+                        overridden = overrideValue != null && overrideValue != baseline.getValueAt(path),
+                        typedValue = FieldValue.TextVal(value),
                     )
                 }
 
@@ -783,6 +919,7 @@ internal class AndroidProfileConfigController(
                         name = key,
                         value = null,
                         overridden = override.getValueAt(path) != null,
+                        typedValue = FieldValue.Unset,
                     )
                 }
             }
@@ -792,10 +929,12 @@ internal class AndroidProfileConfigController(
 
     // ---- persistence ----
 
-    private fun cache(release: String, profile: Profile?) = synchronized(lock) {
-        cachedRelease = release
-        cachedProfile = profile
-    }
+    private fun cache(release: String, profile: Profile?, bytes: ByteArray? = profile?.toBinary()) =
+        synchronized(lock) {
+            cachedRelease = release
+            cachedProfile = profile
+            cachedNativeBytes = bytes
+        }
 
     private fun readDebugOverrides(): ValueMap {
         val raw = preferences.getString(PrefDebugProfileOverrides, null) ?: return valueMapOf()

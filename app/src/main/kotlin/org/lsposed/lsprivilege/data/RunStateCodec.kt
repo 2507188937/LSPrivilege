@@ -1,26 +1,46 @@
 package org.lsposed.lsprivilege.data
 
-import org.lsposed.lsprivilege.data.RunStateCodec.Steps
-
+import org.lsposed.lsprivilege.data.component.BackendKind
+import org.lsposed.lsprivilege.data.profile.BackendRegistry
+import org.lsposed.lsprivilege.data.profile.Cve2026_43499Spec
 
 /**
  * Encoding/decoding for the attack step status file written by the app while a
- * native run reports steps over stdio. HOCON (a JSON superset) so the file is
- * trivially parseable and inspectable.
+ * native run reports steps over stdio. Parameterized by backend step list so
+ * non-43499 backends report and recover their own step sequences cleanly.
  */
 object RunStateCodec {
-    /** Every step the native backend reports, in execution order. */
-    val Steps = listOf("w1a", "w1b", "w2a", "w2b", "w3a", "w3b", "w3c")
+    /** Default step list for the cve_2026_43499 backend. */
+    val Steps: List<String> = Cve2026_43499Spec.runSteps
 
     const val NotStarted = "not_start"
     const val InProgress = "in_progress"
     const val Completed = "completed"
 
-    fun initial(updatedAt: Long): String = encode(Steps.associateWith { NotStarted }, updatedAt)
+    fun initial(
+        updatedAt: Long,
+        steps: List<String> = Steps,
+        backend: String = BackendKind.Cve2026_43499.token,
+        strategyId: String? = null,
+    ): String = encode(
+        steps = steps.associateWith { NotStarted },
+        updatedAt = updatedAt,
+        backend = backend,
+        strategyId = strategyId,
+    )
 
-    fun encode(steps: Map<String, String>, updatedAt: Long): String = buildString {
+    fun encode(
+        steps: Map<String, String>,
+        updatedAt: Long,
+        backend: String = BackendKind.Cve2026_43499.token,
+        strategyId: String? = null,
+    ): String = buildString {
         append("{\n")
-        append("  \"schema_version\": 1,\n")
+        append("  \"schema_version\": 2,\n")
+        append("  \"backend\": \"").append(backend).append("\",\n")
+        if (!strategyId.isNullOrBlank()) {
+            append("  \"strategy_id\": \"").append(strategyId).append("\",\n")
+        }
         append("  \"updated_at\": ").append(updatedAt).append(",\n")
         append("  \"steps\": {\n")
         val entries = steps.entries.toList()
@@ -33,12 +53,19 @@ object RunStateCodec {
     }
 
     /**
-     * The earliest step left `in_progress` (a panic mid-step), or null. Ordered
-     * by [Steps], not by the parsed map order (HOCON/JSON maps are unordered).
+     * The earliest step left `in_progress` (a panic mid-step), or null.
+     * Resolves step ordering from [orderedSteps], falling back to the backend
+     * declared in the persisted state file, then [Steps].
      */
-    fun parseStuckStep(text: String): String? {
+    fun parseStuckStep(text: String, orderedSteps: List<String>? = null): String? {
         val root = HoconSupport.parseValue(text) as? Map<*, *> ?: return null
         val steps = root["steps"] as? Map<*, *> ?: return null
-        return Steps.firstOrNull { (steps[it] as? String) == InProgress }
+        val order = orderedSteps ?: run {
+            val backendToken = root["backend"] as? String
+            val backend = BackendKind.fromToken(backendToken)
+            if (backend != null) BackendRegistry.specFor(backend).runSteps else Steps
+        }
+        return order.firstOrNull { (steps[it] as? String) == InProgress }
+            ?: steps.entries.firstOrNull { (_, v) -> v == InProgress }?.key?.toString()
     }
 }

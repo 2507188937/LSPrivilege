@@ -1,5 +1,73 @@
 package org.lsposed.lsprivilege.domain.model
 
+import org.lsposed.lsprivilege.data.component.BackendKind
+import org.lsposed.lsprivilege.data.component.FrontendKind
+import org.lsposed.lsprivilege.data.profile.BackendCapabilities
+import org.lsposed.lsprivilege.data.profile.Cve2026_43499Spec
+import org.lsposed.lsprivilege.data.profile.StrategyCandidate
+import org.lsposed.lsprivilege.data.profile.StrategySource
+import org.lsposed.lsprivilege.data.profile.StrategyTier
+
+/** Four-state device support summary for the Home status card. */
+enum class SupportState {
+    /** Matched an exact uname -r verified profile. */
+    EXACT_MATCH,
+
+    /** No exact profile, but one or more generic probe strategies matched. */
+    GENERIC_AVAILABLE,
+
+    /** Previous attempt during this boot exited dirty; reboot required before retrying. */
+    DIRTY_REBOOT_REQUIRED,
+
+    /** Neither exact nor generic strategies matched this device. */
+    UNSUPPORTED,
+}
+
+/** Typed leaf value for the profile tree editor (numbers, booleans, enums, text). */
+sealed interface FieldValue {
+    data class IntVal(val value: Long) : FieldValue
+    data class BoolVal(val value: Boolean) : FieldValue
+    data class EnumVal(val value: String, val options: List<String>) : FieldValue
+    data class TextVal(val value: String) : FieldValue
+    data object Unset : FieldValue
+}
+
+/** UI-facing summary of one evaluated exploit strategy. */
+data class StrategySummary(
+    val id: String,
+    val title: String,
+    val backend: String,
+    val frontend: String,
+    val route: String?,
+    val tier: StrategyTier,
+    val source: StrategySource,
+    val matched: Boolean,
+    val runnable: Boolean,
+    val matchReason: String,
+    val lastSucceeded: Boolean,
+    val autoProbe: Boolean,
+    val capabilities: BackendCapabilities,
+) {
+    companion object {
+        fun fromCandidate(candidate: StrategyCandidate, capabilities: BackendCapabilities): StrategySummary =
+            StrategySummary(
+                id = candidate.descriptor.id,
+                title = candidate.descriptor.title,
+                backend = candidate.descriptor.backend.token,
+                frontend = candidate.descriptor.frontend.token,
+                route = candidate.descriptor.route?.token,
+                tier = candidate.descriptor.tier,
+                source = candidate.descriptor.source,
+                matched = candidate.isMatched,
+                runnable = candidate.isRunnable,
+                matchReason = candidate.matchReason,
+                lastSucceeded = candidate.lastSucceeded,
+                autoProbe = candidate.descriptor.autoProbe,
+                capabilities = capabilities,
+            )
+    }
+}
+
 data class CpuPair(val primary: Int, val consumer: Int) {
     override fun toString(): String = "$primary,$consumer"
 }
@@ -20,6 +88,17 @@ data class KernelSnapshot(
     /** User-selected Shizuku path for kernels that do not require it. */
     val shizukuEnabled: Boolean = false,
     val shizukuStatus: ShizukuStatus,
+    val supportState: SupportState = if (kernelSupported) SupportState.EXACT_MATCH else SupportState.UNSUPPORTED,
+    /** All evaluated strategies for this device (matched + unmatched for diagnostics). */
+    val strategies: List<StrategySummary> = emptyList(),
+    /** Effective execution queue (single item when locked, ranked list when auto). */
+    val probeQueue: List<StrategySummary> = emptyList(),
+    /** Explicitly locked strategy id, or null for automatic probe queue. */
+    val selectedStrategyId: String? = null,
+    /** Merged UI capability flags for the active strategy or probe queue. */
+    val activeCapabilities: BackendCapabilities = Cve2026_43499Spec.capabilities,
+    /** Non-null when a dirty exit was recorded during the current boot_id. */
+    val dirtyBootReason: String? = null,
 )
 
 enum class ShizukuStatus { NOT_REQUIRED, NOT_RUNNING, PERMISSION_REQUIRED, READY }
@@ -55,7 +134,7 @@ data class DebugSettings(
     val kernelLogEnabled: Boolean = true,
 )
 
-/** One node of the resolved profile tree: a JSON group or a numeric leaf. */
+/** One node of the resolved profile tree: a group or a typed leaf. */
 data class ProfileFieldNode(
     val path: String,
     val name: String,
@@ -63,6 +142,7 @@ data class ProfileFieldNode(
     /** True when this field or any descendant has an explicit override. */
     val overridden: Boolean = false,
     val children: List<ProfileFieldNode> = emptyList(),
+    val typedValue: FieldValue = value?.let { FieldValue.IntVal(it) } ?: FieldValue.Unset,
 ) {
     val isGroup: Boolean get() = children.isNotEmpty()
 }
@@ -71,16 +151,23 @@ data class ProfileFieldNode(
 data class ProfileConfig(
     val release: String,
     val hasProfile: Boolean,
-    /** Hierarchical view of every numeric leaf, override flags included. */
+    /** Hierarchical view of every leaf field, override flags included. */
     val roots: List<ProfileFieldNode> = emptyList(),
     /** General (execution tuning) subset exposed by the parameters screen. */
     val general: List<ExecutionFieldValue> = emptyList(),
-    /** Explicit route from the profile; null means geometry inference. */
+    /** Explicit route from the profile; null means geometry inference or route-less backend. */
     val route: String? = null,
     /** Declared fallback route ("none"/"<route>"); null means unset. */
     val fallbackTo: String? = null,
-    /** Dotted paths whose resolved value violates the geometry rules. */
+    /** Dotted paths whose resolved value violates the profile rules. */
     val invalidPaths: Set<String> = emptySet(),
+    /** Stable profile/strategy identifier (equals `release` for v1 exact profiles). */
+    val profileId: String = release,
+    val schemaVersion: Int = 1,
+    val backend: String = BackendKind.Cve2026_43499.token,
+    val frontend: String = FrontendKind.RootChild.token,
+    val allowedRoutes: List<String> = Routes,
+    val capabilities: BackendCapabilities = Cve2026_43499Spec.capabilities,
 ) {
     companion object {
         /** Routes a profile may declare ("" is the inference fallback). */

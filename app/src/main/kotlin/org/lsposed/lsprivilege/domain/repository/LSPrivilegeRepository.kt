@@ -22,6 +22,12 @@ interface LSPrivilegeRepository {
 
     fun setShizukuEnabled(enabled: Boolean)
 
+    /** Selected strategy id, or null for automatic probe queue. */
+    fun selectedStrategyId(): String? = null
+
+    /** Locks execution to one strategy id, or passes null for auto probe queue. */
+    fun selectStrategy(strategyId: String?) {}
+
     /** User-chosen manager package, or null for auto-detect. */
     fun selectedManagerPackage(): String?
 

@@ -263,4 +263,11 @@
     <string name="fallback_label">Ruta alternativa</string>
     <string name="fallback_none">Ninguna</string>
     <string name="field_fallback_to">fallback_to</string>
+    <string name="kernel_dirty_reboot_title">Reinicio requerido</string>
+    <string name="kernel_dirty_reboot_summary">El intento anterior terminó de forma sucia en este arranque. Reinicia antes de reintentar.</string>
+    <string name="kernel_dirty_reboot_toast">La ejecución anterior terminó de forma sucia; reinicia el dispositivo antes de reintentar.</string>
+    <string name="kernel_generic_available">Estrategia genérica disponible</string>
+    <string name="kernel_generic_available_summary">Sin perfil exacto; %1$d estrategia(s) genérica(s) lista(s) para probar.</string>
+    <string name="strategy_label">Estrategia</string>
+    <string name="strategy_auto">Automático (%1$d disponibles)</string>
 </resources>

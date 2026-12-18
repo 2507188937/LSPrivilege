@@ -266,4 +266,11 @@
     <string name="fallback_label">المسار البديل</string>
     <string name="fallback_none">لا يوجد</string>
     <string name="field_fallback_to">fallback_to</string>
+    <string name="kernel_dirty_reboot_title">إعادة التشغيل مطلوبة</string>
+    <string name="kernel_dirty_reboot_summary">انتهت المحاولة السابقة بشكل غير نظيف في هذا الإقلاع. أعد تشغيل الجهاز قبل المحاولة مجددًا.</string>
+    <string name="kernel_dirty_reboot_toast">انتهت المحاولة السابقة بشكل غير نظيف؛ أعد التشغيل أولًا.</string>
+    <string name="kernel_generic_available">تتوفر استراتيجية عامة</string>
+    <string name="kernel_generic_available_summary">لا يوجد ملف مطابق بدقة؛ تتوفر %1$d استراتيجية عامة للتجربة.</string>
+    <string name="strategy_label">استراتيجية الاستغلال</string>
+    <string name="strategy_auto">تلقائي (%1$d متاح)</string>
 </resources>

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.lsposed.lsprivilege.BuildConfig
 import org.lsposed.lsprivilege.R
+import org.lsposed.lsprivilege.domain.model.FieldValue
 import org.lsposed.lsprivilege.domain.model.ProfileConfig
 import org.lsposed.lsprivilege.domain.model.ProfileFieldNode
 import org.lsposed.lsprivilege.domain.model.UserProfileFile
@@ -945,25 +946,31 @@ internal fun AdvancedOverrideScreen(
                     modifier = Modifier.preferencePageItem(),
                 )
             }
-            item(key = "route") {
-                Card(modifier = Modifier.preferencePageItem()) {
-                    Column {
-                        OverlaySpinnerPreference(
-                            title = stringResource(R.string.route_label),
-                            items = (listOf(stringResource(R.string.route_auto)) + ProfileConfig.Routes)
-                                .map { DropdownItem(icon = null, title = it) },
-                            selectedIndex = ProfileConfig.Routes.indexOf(state.profileRoute) + 1,
-                            showValue = true,
-                            onSelectedIndexChange = actions::onRouteChanged,
-                        )
-                        OverlaySpinnerPreference(
-                            title = stringResource(R.string.fallback_label),
-                            items = (listOf(stringResource(R.string.fallback_none)) + ProfileConfig.Routes)
-                                .map { DropdownItem(icon = null, title = it) },
-                            selectedIndex = ProfileConfig.Routes.indexOf(state.profileFallback) + 1,
-                            showValue = true,
-                            onSelectedIndexChange = actions::onFallbackChanged,
-                        )
+            if (state.profileAllowedRoutes.isNotEmpty()) {
+                item(key = "route") {
+                    Card(modifier = Modifier.preferencePageItem()) {
+                        Column {
+                            if (state.profileAllowedRoutes.size > 1) {
+                                OverlaySpinnerPreference(
+                                    title = stringResource(R.string.route_label),
+                                    items = (listOf(stringResource(R.string.route_auto)) + state.profileAllowedRoutes)
+                                        .map { DropdownItem(icon = null, title = it) },
+                                    selectedIndex = state.profileAllowedRoutes.indexOf(state.profileRoute) + 1,
+                                    showValue = true,
+                                    onSelectedIndexChange = actions::onRouteChanged,
+                                )
+                            }
+                            if (state.profileCapabilities.supportsFallbackRoute) {
+                                OverlaySpinnerPreference(
+                                    title = stringResource(R.string.fallback_label),
+                                    items = (listOf(stringResource(R.string.fallback_none)) + state.profileAllowedRoutes)
+                                        .map { DropdownItem(icon = null, title = it) },
+                                    selectedIndex = state.profileAllowedRoutes.indexOf(state.profileFallback) + 1,
+                                    showValue = true,
+                                    onSelectedIndexChange = actions::onFallbackChanged,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1082,9 +1089,24 @@ private fun ProfileTree(
                     }
                 }
             }
+        } else if (node.typedValue is FieldValue.BoolVal) {
+            val currentText = editing[node.path]
+            val checked = when (currentText?.lowercase()) {
+                "true", "1" -> true
+                "false", "0" -> false
+                else -> node.typedValue.value
+            }
+            Card(modifier = Modifier.profileTreeItem(depth)) {
+                SwitchPreference(
+                    checked = checked,
+                    onCheckedChange = { enabled -> onValueChange(node.path, enabled.toString()) },
+                    title = fieldLabel(node.path, node.name),
+                )
+            }
         } else {
             val text = editing[node.path].orEmpty()
-            val invalid = isFieldInputInvalid(text) || node.path in invalidPaths
+            val invalid = (node.typedValue !is FieldValue.TextVal && isFieldInputInvalid(text)) ||
+                node.path in invalidPaths
             TextField(
                 value = text,
                 onValueChange = { value -> onValueChange(node.path, value) },

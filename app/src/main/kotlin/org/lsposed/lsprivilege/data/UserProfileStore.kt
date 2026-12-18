@@ -1,5 +1,8 @@
 package org.lsposed.lsprivilege.data
 
+import org.lsposed.lsprivilege.data.profile.SchemaNormalizer
+import org.lsposed.lsprivilege.data.profile.StrategyDescriptor
+import org.lsposed.lsprivilege.data.profile.StrategySource
 import java.io.File
 import java.nio.charset.StandardCharsets
 
@@ -41,7 +44,7 @@ internal class UserProfileStore(
         return files().map { file ->
             val text = runCatching { file.readText() }.getOrDefault("")
             val entries = runCatching { parseWith(text, byName) }.getOrDefault(emptyList())
-            val releases = entries.mapNotNull { it["release"] as? String }
+            val releases = entries.mapNotNull(::entryKey)
             StoredProfile(
                 name = file.name,
                 releases = releases,
@@ -53,22 +56,44 @@ internal class UserProfileStore(
         }
     }
 
+    /** Normalized [StrategyDescriptor]s for every stored user document. */
+    fun strategyDescriptors(): List<StrategyDescriptor> {
+        val byName = documents()
+        val out = mutableListOf<StrategyDescriptor>()
+        for (file in files()) {
+            val text = runCatching { file.readText() }.getOrNull() ?: continue
+            val entries = runCatching { parseWith(text, byName) }.getOrNull() ?: continue
+            for (entry in entries) {
+                if (SchemaNormalizer.schemaVersionOf(entry) < 2) {
+                    LegacyProfileConverter.convertValue(entry)
+                }
+                SchemaNormalizer.parse(entry, StrategySource.USER_IMPORTED, file.name)?.let(out::add)
+            }
+        }
+        return out
+    }
+
+    private fun entryKey(entry: ValueMap): String? =
+        (entry["release"] as? String)?.takeIf { it.isNotBlank() }
+            ?: (entry["id"] as? String)?.takeIf { it.isNotBlank() }
+
     /**
      * The converter is idempotent, so a document that it would still move or
      * rewrite is an old-layout one; stored text stays untouched either way.
      */
     private fun needsConversion(entry: ValueMap): Boolean {
+        if (SchemaNormalizer.schemaVersionOf(entry) >= 2) return false
         val converted = entry.copyValue().asValueMap() ?: return true
         LegacyProfileConverter.convertValue(converted)
         return converted != entry
     }
 
-    /** Releases carried by the stored document [name], in document order. */
+    /** Releases or strategy ids carried by the stored document [name], in document order. */
     fun releasesOf(name: String): List<String> {
         val file = fileByName(name) ?: return emptyList()
         val byName = documents()
         return runCatching { parseWith(file.readText(), byName) }.getOrNull()
-            ?.mapNotNull { it["release"] as? String }
+            ?.mapNotNull(::entryKey)
             ?: emptyList()
     }
 
@@ -90,8 +115,10 @@ internal class UserProfileStore(
         val file = preferredName?.let(::fileByName) ?: return null
         val text = runCatching { file.readText() }.getOrNull() ?: return null
         val entries = runCatching { parseWith(text, byName) }.getOrNull() ?: return null
-        return entries.firstOrNull { it["release"] == release }?.also { entry ->
-            LegacyProfileConverter.convertValue(entry)
+        return entries.firstOrNull { entryKey(it) == release }?.also { entry ->
+            if (SchemaNormalizer.schemaVersionOf(entry) < 2) {
+                LegacyProfileConverter.convertValue(entry)
+            }
         }
     }
 
@@ -159,10 +186,13 @@ internal class UserProfileStore(
         val entries = runCatching { parseEntries(text) }.getOrNull() ?: return null
         if (entries.isEmpty()) return null
         entries.forEach {
-            LegacyProfileConverter.convertValue(it)
-            /* Exports are v2: the conversion has seeded any v1 gap, and the
-             * marker keeps a re-import from being seeded again. */
-            it["schema_version"] = 1
+            val version = SchemaNormalizer.schemaVersionOf(it)
+            if (version < 2) {
+                LegacyProfileConverter.convertValue(it)
+                it["schema_version"] = 1
+            } else {
+                it["schema_version"] = version
+            }
         }
         return HoconSupport.render(
             if (entries.size == 1) entries.first() else ValueList().apply { addAll(entries) },
@@ -214,11 +244,11 @@ internal class UserProfileStore(
         val entries = ValueList()
         when (val value = HoconSupport.parseValue(expanded)) {
             is Map<*, *> -> value.asValueMap()
-                ?.takeIf { it.containsKey("release") }
+                ?.takeIf { entryKey(it) != null }
                 ?.let(entries::add)
 
             is List<*> -> value.forEach { item ->
-                item.asValueMap()?.takeIf { it.containsKey("release") }?.let(entries::add)
+                item.asValueMap()?.takeIf { entryKey(it) != null }?.let(entries::add)
             }
         }
         return entries.mapNotNull { it.asValueMap() }

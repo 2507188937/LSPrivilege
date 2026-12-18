@@ -263,4 +263,11 @@
     <string name="fallback_label">回退路由</string>
     <string name="fallback_none">无</string>
     <string name="field_fallback_to">回退目标</string>
+    <string name="kernel_dirty_reboot_title">脏退出，需重启</string>
+    <string name="kernel_dirty_reboot_summary">本次开机已有异常脏退出，为避免内核异常请重启设备后再试。</string>
+    <string name="kernel_dirty_reboot_toast">本次开机已记录脏退出，请先重启设备后再试。</string>
+    <string name="kernel_generic_available">可尝试通用方案</string>
+    <string name="kernel_generic_available_summary">未收录精确配置，将自动尝试 %1$d 个通用方案。</string>
+    <string name="strategy_label">利用方案</string>
+    <string name="strategy_auto">自动（%1$d 个可用）</string>
 </resources>

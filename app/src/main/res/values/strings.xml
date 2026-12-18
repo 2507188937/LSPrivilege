@@ -263,4 +263,11 @@
     <string name="fallback_label">Fallback route</string>
     <string name="fallback_none">None</string>
     <string name="field_fallback_to">fallback_to</string>
+    <string name="kernel_dirty_reboot_title">Reboot required</string>
+    <string name="kernel_dirty_reboot_summary">Previous attempt exited dirty during this boot. Reboot before retrying.</string>
+    <string name="kernel_dirty_reboot_toast">Previous run exited dirty; reboot the device before retrying.</string>
+    <string name="kernel_generic_available">Generic strategy available</string>
+    <string name="kernel_generic_available_summary">No exact profile matched; %1$d generic strategy(s) ready to probe.</string>
+    <string name="strategy_label">Exploit strategy</string>
+    <string name="strategy_auto">Auto (%1$d available)</string>
 </resources>
