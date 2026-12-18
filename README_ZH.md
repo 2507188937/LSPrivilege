@@ -36,8 +36,8 @@ LSPrivilege 是一款面向 Android 的模块化内核临时提权工具，用�
 需要 Android NDK、`make`、Gradle 和 ADB。通过 adb shell 运行时会跳过 App 的 seccomp 绕过阶段。
 
 ```sh
-make -C src lsprivilege
-./gradlew exportKernelProfiles
+python3 build.py native
+python3 build.py profiles
 adb push build/native/lsprivilege /data/local/tmp/lsprivilege
 adb push "build/kernel-profiles/<release>.bin" /data/local/tmp/profile.bin
 adb shell chmod 755 /data/local/tmp/lsprivilege
@@ -52,7 +52,7 @@ adb shell /data/local/tmp/lsprivilege --load-prebuilt-profile /data/local/tmp/pr
 需要 Rust。提取器支持 boot 镜像、完整 OTA ZIP 或 HTTP(S) 链接。
 
 ```sh
-(cd tools/extract_rs && cargo build --release)
+python3 build.py extract
 build/extract/release/lsprivilege-extract boot.img --xbl-config xbl_config.img --format conf --out profile.conf
 build/extract/release/lsprivilege-extract OTA.zip --format conf --out profile.conf
 ```
@@ -64,8 +64,7 @@ build/extract/release/lsprivilege-extract OTA.zip --format conf --out profile.co
 ## 参考
 
 - [Profile 结构](docs/kernel_profiles/PROFILE_SCHEMA_ZH.md)与[执行默认值](docs/kernel_profiles/defaults_ZH.md)
-- [原生核心](src/core/README_ZH.md)
-- [新增组件](docs/development/adding-a-component_ZH.md)、[工程规范](docs/development/engineering-standards_ZH.md)和[文档规范](docs/development/documentation-standards_ZH.md)
+- [原生核心（English）](userspace/core/README.md)与[新增组件（English）](docs/development/adding-a-component.md)
 
 ## 来源与许可证
 

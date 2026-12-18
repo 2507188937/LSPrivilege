@@ -2,7 +2,7 @@
 
 > 中文: [kernel-5.x.template_ZH.md](kernel-5.x.template_ZH.md)
 
-[kernel-5.x.template.conf](kernel-5.x.template.conf) is the starting point for a 5.15 device. Every geometry value is `null` on purpose: the profile stays invalid until you fill it in, so the editor and the Run gate flag unfinished work. Don't replace `null` with `0` to silence validation. Zero is a real value for some fields and changes behavior.
+[5.15-template.conf](../../../app/src/main/assets/kernel_profiles/5.15-template.conf) is the starting point for a 5.15 device. Every geometry value is `null` on purpose: the profile stays invalid until you fill it in, so the editor and the Run gate flag unfinished work. Don't replace `null` with `0` to silence validation. Zero is a real value for some fields and changes behavior.
 
 Field meanings, the required-field matrix, and validation rules are shared across kernel families. This page covers only what changes on 5.x.
 

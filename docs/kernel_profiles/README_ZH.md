@@ -12,7 +12,7 @@ LSPrivilege 用 `uname -r` 精确匹配内核版本。匹配不到时应用会�
 ## 开始之前
 
 - 一台能用 `adb` 连接的目标设备，或与设备同版本的固件包。
-- 项目能构建：`./gradlew :app:assembleDebug` 通过。
+- 项目能构建：`python3 build.py apk` 通过。
 - 提取工具能编译（[`tools/extract_rs`](../../tools/extract_rs)，Rust）。
 
 ## 配置文件放在哪
@@ -55,7 +55,7 @@ LSPrivilege 用 `uname -r` 精确匹配内核版本。匹配不到时应用会�
 4. **提取偏移。**
 
    ```sh
-   (cd tools/extract_rs && cargo build --release)
+   python3 build.py extract
    build/extract/release/lsprivilege-extract boot.img --format conf --out profile.conf
    ```
 
@@ -88,12 +88,12 @@ LSPrivilege 用 `uname -r` 精确匹配内核版本。匹配不到时应用会�
 
    ```sh
    jq . app/src/main/assets/kernel_profiles/index.conf
-   (cd tools/extract_rs && cargo test)
-   ./gradlew clean :app:assembleDebug
+   python3 build.py test --rust
+   python3 build.py apk
    ```
 
 8. **真机验证。**
-   用 `./gradlew installDebug` 装到设备上，在相同环境、固定核心、单一攻击路线下
+   安装 APK（`adb install` 或 `app/gradlew -p app installDebug`），在相同环境、固定核心、单一攻击路线下
    反复测试。测试前先让机身降温，避免 CPU 降频影响结果。未通过真机验证前，
    不要标记为已支持。
 

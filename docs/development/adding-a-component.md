@@ -1,5 +1,3 @@
-English | [简体中文](adding-a-component_ZH.md)
-
 # How to add a component (middleware / backend / frontend)
 
 LSPrivilege fixes the execution chain at compile time through `Pipeline<Frontend, Backend, Middleware>`:
@@ -21,8 +19,7 @@ The following are the sole authorities for component selection, composition, and
 - Binding: backend steps are templated on the middleware through `Cve2026_43499Policy::run<M>` / `attack_write<M>`.
   They call static hooks such as `M::w2_fast_repair_prebuild` directly, without a vtable. Hook boundaries use `[[gnu::noinline]]`.
 
-Adding a component is an L-level change. First read `design-philosophy.md` and `engineering-standards.md`, produce a plan, and obtain approval.
-Then follow this guide.
+Use the tables below as the complete touchpoint checklist.
 
 ---
 
@@ -38,9 +35,9 @@ Then follow this guide.
 | Native dispatch | `route/component_catalog.hpp` + `route/orchestrator.hpp` | Add a `DispatchTarget` value, a `dispatch_target_of` mapping, and an orchestrator case with `Pipeline<…, FooPolicy>` and a target `static_assert` |
 | Native instantiation | `session/backend/cve_2026_43499_backend.cpp` | Explicitly instantiate `run<FooPolicy>` / `attack_write<FooPolicy>` |
 | Native implementation | `route/foo_route.{h,cpp}` | Route class, `do_foo_fake_lock_route`, and Android definitions of policy hooks |
-| Native build | `src/Makefile`, `src/CMakeLists.txt` | Add `core/route/foo_route.cpp` |
+| Native build | `userspace/Makefile` | Add `core/route/foo_route.cpp` |
 | Native transport | `profile/binary.cpp` | Route field table, if there are private parameters |
-| Native export | `profile-core/.../profile/ProfileExporter.kt` | No change needed: export iterates over all routes through `RouteKind.entries` |
+| Native export | `app/profile-core/.../profile/ProfileExporter.kt` | No change needed: export iterates over all routes through `RouteKind.entries` |
 | Kotlin registration | `data/route/RouteKind.kt` | `(token, wire)` and configuration construction |
 | Kotlin parameters | `data/route/FooConfig.kt` | Add when there are private parameters |
 | Tests | See section 4 | catalog/policy/catalog-dispatch/contract/route/cmp_disasm |
@@ -49,8 +46,8 @@ Use this table as the checklist.
 
 ### 1. Register the route
 
-Register the same token and wire value on both sides. `src/core/tests/route_catalog_test.cpp` and
-`app/src/test/.../RouteCatalogAgreementTest.kt` assert the same list. Missing either side makes the tests fail.
+Register the same token and wire value on both sides. `userspace/core/tests/route_catalog_test.cpp` and
+`app/profile-core/src/test/.../RouteCatalogAgreementTest.kt` assert the same list. Missing either side makes the tests fail.
 
 ### 2. Add private parameters, if needed
 
@@ -105,7 +102,7 @@ Add explicit instantiations for the policy at the end of `cve_2026_43499_backend
 | Contract registration | `route/backend_contract.hpp` | Add `FooBackend` to `BackendIdentityList` |
 | Execution policy | `session/backend/foo_backend.{hpp,cpp}` | `FooPolicy` with `kind` and `run<M>` / `attack_write`, identity-binding assertions, and explicit instantiations |
 | Dispatch | `route/orchestrator.hpp` | `Pipeline` branches for the new backend × middleware combinations |
-| Build/tests | `src/Makefile` + `backend_contract_test` + `profile_binary_test` + Kotlin | |
+| Build/tests | `userspace/Makefile` + `backend_contract_test` + `profile_binary_test` + Kotlin | |
 
 **Unavailable backend placeholders** provide only an identity, `kind`, and `unavailable_reason`. See
 `session/backend/cve_2026_64560_backend.hpp`. Do not implement `run` or instantiate `Pipeline`. The catalog
@@ -139,14 +136,10 @@ Adding a component requires at least these tests:
 7. When adding an attack-path function, add it to `TARGETS` in `tools/cmp_disasm.py`.
 
 ```sh
-make -C src lsprivilege            # Device binary
-make -C src native-host-tests    # Host unit tests
-make -C src lint-tidy            # clang-tidy (0 findings)
+python3 build.py native
+python3 build.py test
+python3 build.py lint
 python3 tools/cmp_disasm.py <baseline> build/native/lsprivilege
-./gradlew :app:testDebugUnitTest --offline
 ```
 
-Finally, run once on a device: cold device, fixed CPU pair, and KernelSU not loaded. Confirm that the component
-is selected and write verification passes. Archive the result in the `docs/analysis/device-gates/` format.
-Do not mark it supported before it passes on a device. See the verification and evidence standards in
-`engineering-standards.md` for the complete gates.
+Finally, verify on a cold device (fixed CPU pair, single route, clean boot without KernelSU) before marking a component or profile supported.

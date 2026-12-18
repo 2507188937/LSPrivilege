@@ -2,7 +2,7 @@
 
 > English: [kernel-6.6.template.md](kernel-6.6.template.md)
 
-[kernel-6.6.template.conf](kernel-6.6.template.conf) 是 6.6 设备的起点。所有几何值故意留 `null`：未填完的配置保持无效，编辑器和 Run 门槛会标出未完成项。不要为了消除告警把 `null` 改成 `0`。有些字段的 `0` 是有效值，会改变行为。
+[6.6-template.conf](../../../app/src/main/assets/kernel_profiles/6.6-template.conf) 是 6.6 设备的起点。所有几何值故意留 `null`：未填完的配置保持无效，编辑器和 Run 门槛会标出未完成项。不要为了消除告警把 `null` 改成 `0`。有些字段的 `0` 是有效值，会改变行为。
 
 字段含义、必填矩阵和校验规则在各内核族之间共用。本页只写 6.6 需要改动的部分。
 

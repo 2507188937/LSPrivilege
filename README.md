@@ -36,8 +36,8 @@ See the [MediaTek guide](docs/kernel_profiles/MEDIATEK.md) for image-based addre
 Requires the Android NDK, `make`, Gradle, and ADB. An adb shell run skips the app's seccomp bypass stage.
 
 ```sh
-make -C src lsprivilege
-./gradlew exportKernelProfiles
+python3 build.py native
+python3 build.py profiles
 adb push build/native/lsprivilege /data/local/tmp/lsprivilege
 adb push "build/kernel-profiles/<release>.bin" /data/local/tmp/profile.bin
 adb shell chmod 755 /data/local/tmp/lsprivilege
@@ -52,7 +52,7 @@ adb shell /data/local/tmp/lsprivilege --load-prebuilt-profile /data/local/tmp/pr
 Requires Rust. The extractor accepts a boot image, a full OTA ZIP, or an HTTP(S) URL.
 
 ```sh
-(cd tools/extract_rs && cargo build --release)
+python3 build.py extract
 build/extract/release/lsprivilege-extract boot.img --xbl-config xbl_config.img --format conf --out profile.conf
 build/extract/release/lsprivilege-extract OTA.zip --format conf --out profile.conf
 ```
@@ -64,8 +64,7 @@ Import `profile.conf` in the app. Omit `--xbl-config` if you do not have that im
 ## Reference
 
 - [Profile schema](docs/kernel_profiles/PROFILE_SCHEMA.md) and [execution defaults](docs/kernel_profiles/defaults.md)
-- [Native core](src/core/README.md)
-- [Add a component](docs/development/adding-a-component.md), [engineering rules](docs/development/engineering-standards.md), and [writing rules](docs/development/documentation-standards.md)
+- [Native core](userspace/core/README.md) and [adding a component](docs/development/adding-a-component.md)
 
 ## Credits and license
 

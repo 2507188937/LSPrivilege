@@ -14,7 +14,7 @@ suggestions: a profile may omit them and the shipped default applies. See
 ## Before you start
 
 - A target device reachable over `adb`, or a firmware package matching it.
-- A working build: `./gradlew :app:assembleDebug` succeeds.
+- A working build: `python3 build.py apk` succeeds.
 - The extraction tool builds ([`tools/extract_rs`](../../tools/extract_rs), Rust).
 
 ## Where the files live
@@ -60,7 +60,7 @@ Field meanings, the required-field matrix, and validation rules are in the
 4. **Extract the offsets.**
 
    ```sh
-   (cd tools/extract_rs && cargo build --release)
+   python3 build.py extract
    build/extract/release/lsprivilege-extract boot.img --format conf --out profile.conf
    ```
 
@@ -101,12 +101,12 @@ Field meanings, the required-field matrix, and validation rules are in the
 
    ```sh
    jq . app/src/main/assets/kernel_profiles/index.conf
-   (cd tools/extract_rs && cargo test)
-   ./gradlew clean :app:assembleDebug
+   python3 build.py test --rust
+   python3 build.py apk
    ```
 
 8. **Verify on a real device.**
-   Install with `./gradlew installDebug` and test repeatedly in the same
+   Install the APK (`app/gradlew -p app installDebug` or `adb install`) and test repeatedly in the same
    environment, on fixed cores, with a single attack route. Let the device
    cool down first so CPU throttling doesn't skew the results. Don't mark a
    new profile as supported until it passes on-device verification.
