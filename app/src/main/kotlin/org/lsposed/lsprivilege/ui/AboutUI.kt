@@ -176,7 +176,7 @@ internal fun AboutScreen(onBack: () -> Unit) {
                 SmallTitle(text = stringResource(R.string.about_open_source))
             }
             item(key = "license") {
-                AboutLink("Apache License 2.0", "github.com/LSPosed/LSPrivilege/LICENSE") {
+                AboutLink("GNU General Public License v3.0", "github.com/LSPosed/LSPrivilege/LICENSE") {
                     uriHandler.openUri("https://github.com/LSPosed/LSPrivilege/blob/main/LICENSE")
                 }
             }

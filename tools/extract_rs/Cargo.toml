@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97.1"
 description = "LSPrivilege kernel offset extractor"
-license = "Apache-2.0"
+license = "GPL-3.0-or-later"
 
 [[bin]]
 name = "lsprivilege-extract"

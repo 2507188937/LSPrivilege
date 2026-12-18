@@ -68,7 +68,10 @@ build/extract/release/lsprivilege-extract OTA.zip --format conf --out profile.co
 
 ## 来源与许可证
 
-采用 [Apache License 2.0](LICENSE)，基于以下项目：
+- [`kernel/`](kernel/README.md) 目录下的文件采用 [GPL-2.0-only](kernel/LICENSE) 许可证。
+- 仓库其余部分采用 [GPL-3.0-or-later](LICENSE) 许可证。
+
+基于以下项目：
 
 - [NebuSec/CyberMeowfia](https://github.com/NebuSec/CyberMeowfia)
 - [JoinChang/ghostlock-oneplus](https://github.com/JoinChang/ghostlock-oneplus)

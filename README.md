@@ -68,7 +68,10 @@ Import `profile.conf` in the app. Omit `--xbl-config` if you do not have that im
 
 ## Credits and license
 
-Licensed under [Apache License 2.0](LICENSE). Based on:
+- Files under [`kernel/`](kernel/README.md) are licensed under [GPL-2.0-only](kernel/LICENSE).
+- All other parts of this repository are licensed under [GPL-3.0-or-later](LICENSE).
+
+Based on:
 
 - [NebuSec/CyberMeowfia](https://github.com/NebuSec/CyberMeowfia)
 - [JoinChang/ghostlock-oneplus](https://github.com/JoinChang/ghostlock-oneplus)
