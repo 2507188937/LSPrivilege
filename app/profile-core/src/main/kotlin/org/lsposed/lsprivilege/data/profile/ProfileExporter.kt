@@ -85,6 +85,45 @@ object ProfileExporter {
             println("exportKernelProfiles: $actualRelease (${bytes.size} bytes)")
         }
 
+        // Optional schema v2 generic strategies registered under `strategies` in index.conf.
+        val strategies = (index["strategies"] as? List<*>).orEmpty()
+            .mapNotNull { it.asValueMap() }
+        for (entry in strategies) {
+            val file = entry["file"] as? String ?: error("strategy index entry missing 'file'")
+            val id = entry["id"] as? String ?: error("strategy index entry missing 'id'")
+            val parsed = parseFile(File(srcDir, file), srcDir) ?: error("cannot parse $file")
+            val descriptor = SchemaNormalizer.parse(parsed, StrategySource.BUILTIN_GENERIC, file)
+                ?: error("$file is not a valid schema v1/v2 strategy")
+            require(descriptor.id == id) { "index/file strategy id mismatch for $file" }
+            val merged = ProfileMerger.resolveMerged(
+                deviceRelease = id,
+                builtin = parsed,
+                imported = null,
+                overrides = null,
+                tuningExecution = tuningExecution,
+                pair = if (BackendRegistry.specFor(descriptor.backend).capabilities.needsCpuPair) {
+                    CpuPairView(0, 1)
+                } else {
+                    null
+                },
+                routePresets = routePresets,
+            )
+            val route = descriptor.route?.token
+            val fallbackTo = descriptor.fallbackRoute?.token
+            val errors = ProfileResolver.validateMerged(merged, route, fallbackTo)
+            if (errors.isNotEmpty()) {
+                error("$file fails validation: ${errors.joinToString()}")
+            }
+            val bytes = NativeProfileDocument.fromStrategy(
+                descriptor = descriptor,
+                runtimeRelease = id,
+                resolvedProfile = merged,
+            ) { path -> ProfileResolver.nativeValue(merged, route, fallbackTo, path) }.toBinary()
+            File(staging, "$id.bin").writeBytes(bytes)
+            count++
+            println("exportKernelProfiles: strategy $id (${bytes.size} bytes)")
+        }
+
         /* Swap without ever deleting the previous output first: move it aside,
          * then move the staging dir in, and roll back if the move fails. */
         if (outDir.exists()) {

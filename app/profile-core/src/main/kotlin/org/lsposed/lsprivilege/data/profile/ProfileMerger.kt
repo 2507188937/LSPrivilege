@@ -26,7 +26,7 @@ object ProfileMerger {
         imported: ValueMap?,
         overrides: ValueMap?,
         tuningExecution: ValueMap?,
-        pair: CpuPairView,
+        pair: CpuPairView?,
         routePresets: Map<String, ValueMap>,
     ): ValueMap {
         val defaults = valueMapOf("release" to deviceRelease).apply {
@@ -39,11 +39,14 @@ object ProfileMerger {
             ),
             overrides,
         )
-        resolved["schema_version"] = 1
+        val version = SchemaNormalizer.schemaVersionOf(resolved)
+        resolved["schema_version"] = version
         resolved["release"] = deviceRelease
-        applySelectedCpus(resolved, pair)
+        if (pair != null) {
+            applySelectedCpus(resolved, pair)
+        }
         fillRouteExecutionDefaults(resolved, routePresets)
-        validateResolved(resolved, deviceRelease)
+        validateResolved(resolved, deviceRelease, version)
         return resolved
     }
 
@@ -111,9 +114,14 @@ object ProfileMerger {
         return merged
     }
 
-    private fun validateResolved(profile: ValueMap, release: String) {
+    private fun validateResolved(profile: ValueMap, release: String, schemaVersion: Int) {
         require(profile["release"] == release) { "profile release mismatch" }
-        require((profile["kernel_major"] as? Number)?.toInt() in 5..6) { "invalid kernel_major" }
+        require(SchemaNormalizer.isSupportedVersion(schemaVersion)) {
+            "unsupported schema_version $schemaVersion"
+        }
+        if (schemaVersion == 1) {
+            require((profile["kernel_major"] as? Number)?.toInt() in 5..6) { "invalid kernel_major" }
+        }
         require(profile.containsKey("execution")) { "missing execution tuning" }
     }
 }

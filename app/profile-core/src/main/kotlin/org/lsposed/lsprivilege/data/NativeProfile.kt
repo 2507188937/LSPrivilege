@@ -1,6 +1,11 @@
 package org.lsposed.lsprivilege.data
 
 import org.lsposed.lsprivilege.data.NativeProfileDocument.Companion.fromBinary
+import org.lsposed.lsprivilege.data.component.BackendKind
+import org.lsposed.lsprivilege.data.component.FrontendKind
+import org.lsposed.lsprivilege.data.profile.BackendRegistry
+import org.lsposed.lsprivilege.data.profile.StrategyDescriptor
+import org.lsposed.lsprivilege.data.profile.WireSection
 import org.lsposed.lsprivilege.data.route.NoRouteConfig
 import org.lsposed.lsprivilege.data.route.RouteConfig
 import org.lsposed.lsprivilege.data.route.RouteKind
@@ -34,6 +39,10 @@ data class NativeProfileDocument(
     val safeMode: UInt,
     /** Route-specific configuration; never part of the shared schema. */
     val routeConfig: RouteConfig,
+    val frontendKind: UShort = FrontendRootChild,
+    val backendKind: UShort = BackendCve202643499,
+    /** Backend-owned extension sections (e.g. `backend.<name>`) for non-43499 backends. */
+    val extraSections: List<WireSection> = emptyList(),
 ) {
     fun toBinary(): ByteArray {
         val releaseBytes = release.toByteArray(Charsets.UTF_8)
@@ -49,8 +58,8 @@ data class NativeProfileDocument(
         val buffer = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
         buffer.putInt(Magic.toInt())
         buffer.putShort(Version.toShort())
-        buffer.putShort(FrontendRootChild.toShort())
-        buffer.putShort(BackendCve202643499.toShort())
+        buffer.putShort(frontendKind.toShort())
+        buffer.putShort(backendKind.toShort())
         buffer.putShort(routeKind.toShort())
         buffer.putShort(releaseBytes.size.toShort())
         buffer.putShort(Reserved.toShort())
@@ -83,55 +92,57 @@ data class NativeProfileDocument(
                 ),
             ),
         )
-        add(Section("task_struct", taskEntries()))
-        add(Section("cred", credEntries()))
-        add(Section("offset", offsetEntries()))
-        kernelSection()?.let(::add)
-        add(
-            Section(
-                "execution.recommended_cpus",
-                listOf(
-                    "main" to execution.recommendedMainCpu.toULong(),
-                    "consumer" to execution.recommendedConsumerCpu.toULong(),
+        if (backendKind == BackendCve202643499) {
+            add(Section("task_struct", taskEntries()))
+            add(Section("cred", credEntries()))
+            add(Section("offset", offsetEntries()))
+            kernelSection()?.let(::add)
+            add(
+                Section(
+                    "execution.recommended_cpus",
+                    listOf(
+                        "main" to execution.recommendedMainCpu.toULong(),
+                        "consumer" to execution.recommendedConsumerCpu.toULong(),
+                    ),
                 ),
-            ),
-        )
-        add(
-            Section(
-                "execution.heap",
-                listOf(
-                    "prepare_max_attempts" to execution.heapPrepareMaxAttempts.toULong(),
-                    "prepare_timeout_ms" to execution.heapPrepareTimeoutMs.toULong(),
-                    "kernelsnitch_timeout_ms" to execution.heapKernelsnitchTimeoutMs.toULong(),
+            )
+            add(
+                Section(
+                    "execution.heap",
+                    listOf(
+                        "prepare_max_attempts" to execution.heapPrepareMaxAttempts.toULong(),
+                        "prepare_timeout_ms" to execution.heapPrepareTimeoutMs.toULong(),
+                        "kernelsnitch_timeout_ms" to execution.heapKernelsnitchTimeoutMs.toULong(),
+                    ),
                 ),
-            ),
-        )
-        add(
-            Section(
-                "execution.race",
-                listOf(
-                    "route_wait_ms" to execution.raceRouteWaitMs.toULong(),
-                    "route_done_timeout_ms" to execution.raceRouteDoneTimeoutMs.toULong(),
-                    "setup_settle_us" to execution.raceSetupSettleUs.toULong(),
-                    "state_poll_interval_us" to execution.raceStatePollIntervalUs.toULong(),
+            )
+            add(
+                Section(
+                    "execution.race",
+                    listOf(
+                        "route_wait_ms" to execution.raceRouteWaitMs.toULong(),
+                        "route_done_timeout_ms" to execution.raceRouteDoneTimeoutMs.toULong(),
+                        "setup_settle_us" to execution.raceSetupSettleUs.toULong(),
+                        "state_poll_interval_us" to execution.raceStatePollIntervalUs.toULong(),
+                    ),
                 ),
-            ),
-        )
-        add(
-            Section(
-                "execution.stages",
-                listOf(
-                    "w1_attempts" to execution.w1Attempts.toULong(),
-                    "w1_settle_us" to execution.w1SettleUs.toULong(),
-                    "w1_scratch_repair_attempts" to execution.w1ScratchRepairAttempts.toULong(),
-                    "w2_attempts" to execution.w2Attempts.toULong(),
-                    "w2_settle_us" to execution.w2SettleUs.toULong(),
-                    "w3_chain_rounds" to execution.w3ChainRounds.toULong(),
-                    "w3_attempts" to execution.w3Attempts.toULong(),
-                    "w3_settle_us" to execution.w3SettleUs.toULong(),
+            )
+            add(
+                Section(
+                    "execution.stages",
+                    listOf(
+                        "w1_attempts" to execution.w1Attempts.toULong(),
+                        "w1_settle_us" to execution.w1SettleUs.toULong(),
+                        "w1_scratch_repair_attempts" to execution.w1ScratchRepairAttempts.toULong(),
+                        "w2_attempts" to execution.w2Attempts.toULong(),
+                        "w2_settle_us" to execution.w2SettleUs.toULong(),
+                        "w3_chain_rounds" to execution.w3ChainRounds.toULong(),
+                        "w3_attempts" to execution.w3Attempts.toULong(),
+                        "w3_settle_us" to execution.w3SettleUs.toULong(),
+                    ),
                 ),
-            ),
-        )
+            )
+        }
         add(
             Section(
                 "execution.handoff",
@@ -144,16 +155,23 @@ data class NativeProfileDocument(
                 ),
             ),
         )
-        add(
-            Section(
-                "execution.consumer",
-                listOf(
-                    "max_calls" to execution.consumerMaxCalls.toULong(),
-                    "burst_calls" to execution.consumerBurstCalls.toULong(),
+        if (backendKind == BackendCve202643499) {
+            add(
+                Section(
+                    "execution.consumer",
+                    listOf(
+                        "max_calls" to execution.consumerMaxCalls.toULong(),
+                        "burst_calls" to execution.consumerBurstCalls.toULong(),
+                    ),
                 ),
-            ),
-        )
+            )
+        }
         routeSection()?.let(::add)
+        for (extra in extraSections) {
+            if (extra.entries.isNotEmpty()) {
+                add(Section(extra.name, extra.entries))
+            }
+        }
     }
 
     private fun taskEntries(): List<Pair<String, ULong>> = listOf(
@@ -296,9 +314,10 @@ data class NativeProfileDocument(
             val middleware = buffer.short.toUShort()
             /* Unknown ids are rejected here; known-but-unavailable ids (UMH,
              * cve_2026_64560) decode and are rejected by the orchestrator. */
-            if (frontend != FrontendRootChild && frontend != FrontendUmhForward) return null
-            if (backend != BackendCve202643499 && backend != BackendCve20264560) return null
-            val kind = RouteKind.fromWire(middleware.toUInt()) ?: return null
+            if (FrontendKind.fromWire(frontend.toInt()) == null) return null
+            if (BackendKind.fromWire(backend.toInt()) == null) return null
+            val kind = RouteKind.fromWire(middleware.toUInt())
+            if (backend == BackendCve202643499 && kind == null) return null
             val releaseLength = buffer.short.toInt() and 0xffff
             buffer.short // reserved
             if (buffer.remaining() < releaseLength + 2) return null
@@ -306,8 +325,8 @@ data class NativeProfileDocument(
             buffer.get(releaseBytes)
             val release = String(releaseBytes, Charsets.UTF_8)
 
-            val builder = Builder(release, kind)
-            val activeRoute = routeSectionName(kind.wire)
+            val builder = Builder(release, kind, frontend, backend)
+            val activeRoute = kind?.let { routeSectionName(it.wire) } ?: ""
             val sectionCount = buffer.short.toInt() and 0xffff
             repeat(sectionCount) {
                 if (buffer.remaining() < 1) return null
@@ -334,6 +353,27 @@ data class NativeProfileDocument(
                 }
             }
             return builder.build()
+        }
+
+        /** Builds a v2 wire document for any backend/strategy descriptor. */
+        fun fromStrategy(
+            descriptor: StrategyDescriptor,
+            runtimeRelease: String,
+            resolvedProfile: Map<String, Any?>,
+            value: (String) -> Long?,
+        ): NativeProfileDocument {
+            val base = from(
+                release = runtimeRelease,
+                route = descriptor.route?.token,
+                fallbackTo = descriptor.fallbackRoute?.token,
+                value = value,
+            )
+            val spec = BackendRegistry.specFor(descriptor.backend)
+            return base.copy(
+                frontendKind = descriptor.frontend.wire.toUShort(),
+                backendKind = descriptor.backend.wire.toUShort(),
+                extraSections = spec.extraWireSections(resolvedProfile),
+            )
         }
 
         /** Builds the document from resolved profile values by dotted path. */
@@ -440,7 +480,9 @@ data class NativeProfileDocument(
         /** Section-scoped entry accumulator used by [fromBinary]. */
         private class Builder(
             private val release: String,
-            private val routeKind: RouteKind,
+            private val routeKind: RouteKind?,
+            private val frontendKind: UShort = FrontendRootChild,
+            private val backendKind: UShort = BackendCve202643499,
         ) {
             private var metaKernelMajor = 0u
             private var metaRecommendShizuku = 0u
@@ -455,7 +497,8 @@ data class NativeProfileDocument(
             private var kernelsnitchCollisions: UInt? = null
             private var mmStructSz: UInt? = null
             private var execution = ExecutionTuning()
-            private var routeConfig: RouteConfig = routeKind.emptyConfig()
+            private var routeConfig: RouteConfig = routeKind?.emptyConfig() ?: NoRouteConfig
+            private val extraBySection = LinkedHashMap<String, MutableList<Pair<String, ULong>>>()
 
             fun apply(section: String, key: String, raw: ULong) {
                 if (section.startsWith("route.")) {
@@ -597,12 +640,16 @@ data class NativeProfileDocument(
                         "burst_calls" -> execution.copy(consumerBurstCalls = raw.toUInt())
                         else -> execution
                     }
+
+                    else -> if (section.startsWith("backend.")) {
+                        extraBySection.getOrPut(section) { mutableListOf() }.add(key to raw)
+                    }
                 }
             }
 
             fun build(): NativeProfileDocument = NativeProfileDocument(
                 release = release,
-                routeKind = routeKind.wire,
+                routeKind = routeKind?.wire ?: 0u,
                 kernelMajor = metaKernelMajor,
                 recommendShizuku = metaRecommendShizuku,
                 fallbackRoute = metaFallbackRoute,
@@ -617,6 +664,9 @@ data class NativeProfileDocument(
                 execution = execution,
                 safeMode = metaSafeMode,
                 routeConfig = routeConfig,
+                frontendKind = frontendKind,
+                backendKind = backendKind,
+                extraSections = extraBySection.map { (name, entries) -> WireSection(name, entries) },
             )
         }
     }

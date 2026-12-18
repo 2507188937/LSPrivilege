@@ -1,5 +1,7 @@
 package org.lsposed.lsprivilege.data.profile
 
+import org.lsposed.lsprivilege.data.asValueMap
+import org.lsposed.lsprivilege.data.component.BackendKind
 import org.lsposed.lsprivilege.data.getLongAt
 import org.lsposed.lsprivilege.data.route.RouteKind
 
@@ -71,15 +73,38 @@ object ProfileResolver {
         return profile.getLongAt(path)
     }
 
-    /** Fail-closed structural validation of a merged profile. */
+    /** Fail-closed structural validation of a merged profile (schema v1 or v2). */
     fun validateMerged(
         profile: Map<String, Any?>,
         route: String?,
         fallbackTo: String?,
     ): List<ConfigError> {
+        val version = SchemaNormalizer.schemaVersionOf(profile)
+        if (!SchemaNormalizer.isSupportedVersion(version)) {
+            return listOf(ConfigError("schema_version", "unsupported schema_version $version"))
+        }
+        val pipeline = profile["pipeline"].asValueMap()
+        val backendToken = (pipeline?.get("backend") as? String)
+            ?: (profile["backend"] as? String)
+            ?: BackendKind.Cve2026_43499.token
+        val backend = BackendKind.fromToken(backendToken)
+            ?: return listOf(ConfigError("pipeline.backend", "unknown backend $backendToken"))
+        return BackendRegistry.specFor(backend).validate(profile, route, fallbackTo)
+    }
+
+    internal fun validateCve202643499(
+        profile: Map<String, Any?>,
+        route: String?,
+        fallbackTo: String?,
+    ): List<ConfigError> {
         val errors = mutableListOf<ConfigError>()
+        val allowed = if (SchemaNormalizer.schemaVersionOf(profile) >= 2) {
+            Cve2026_43499Spec.allowedTopLevelKeys
+        } else {
+            KnownTopLevel
+        }
         for (key in profile.keys) {
-            if (key !in KnownTopLevel) {
+            if (key !in allowed) {
                 errors += ConfigError(key, "unknown top-level key")
             }
         }
