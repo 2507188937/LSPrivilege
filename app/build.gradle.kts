@@ -69,6 +69,9 @@ android {
         targetSdk = 37
         versionCode = gitVersionCode
         versionName = appVersionName
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
     androidResources {
         localeFilters += listOf("en", "zh", "pt", "es", "ar")
@@ -136,14 +139,6 @@ android {
             useLegacyPackaging = true
         }
     }
-    splits {
-        abi {
-            isEnable = true
-            isUniversalApk = false
-            reset()
-            include("arm64-v8a")
-        }
-    }
 }
 
 androidComponents {
@@ -154,7 +149,7 @@ androidComponents {
 }
 
 base {
-    archivesName.set("$appName-v$appVersionName($gitVersionCode)")
+    archivesName.set("$appName-v$appVersionName-$gitVersionCode")
 }
 
 kotlin {
