@@ -38,6 +38,7 @@ import kotlinx.coroutines.withContext
 
 sealed interface LSPrivilegeEffect {
     data class PickDocument(val request: DocumentRequest) : LSPrivilegeEffect
+    data object PickDebugFolder : LSPrivilegeEffect
     data class CreateProfileDocument(val suggestedName: String) : LSPrivilegeEffect
     data class Share(val uri: String) : LSPrivilegeEffect
     data class Toast(val resourceId: Int) : LSPrivilegeEffect
@@ -239,7 +240,11 @@ class LSPrivilegeViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val settings = repository.debugSettings()
             mutableState.update {
-                it.copy(debugKernelLogEnabled = settings.kernelLogEnabled)
+                it.copy(
+                    debugExportEnabled = settings.exportEnabled,
+                    debugExportLocation = settings.exportLocation,
+                    debugKernelLogEnabled = settings.kernelLogEnabled,
+                )
             }
         }
     }
@@ -458,6 +463,22 @@ class LSPrivilegeViewModel(
 
     fun onCloseAbout() {
         mutableState.update { it.copy(aboutVisible = false) }
+    }
+
+    fun onDebugExportChanged(enabled: Boolean) {
+        repository.setDebugExportEnabled(enabled)
+        mutableState.update { it.copy(debugExportEnabled = enabled) }
+    }
+
+    fun onDebugExportLocationPick() = send(LSPrivilegeEffect.PickDebugFolder)
+
+    fun onDebugExportLocationPicked(location: String?) {
+        if (location.isNullOrBlank()) {
+            send(LSPrivilegeEffect.Toast(R.string.debug_export_location_unsupported))
+            return
+        }
+        repository.setDebugExportLocation(location)
+        mutableState.update { it.copy(debugExportLocation = location) }
     }
 
     fun onDebugKernelLogChanged(enabled: Boolean) {

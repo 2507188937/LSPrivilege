@@ -117,6 +117,10 @@ interface LSPrivilegeRepository {
 
     suspend fun debugSettings(): DebugSettings
 
+    fun setDebugExportEnabled(enabled: Boolean)
+
+    fun setDebugExportLocation(location: String)
+
     fun setDebugKernelLogEnabled(enabled: Boolean)
 
     suspend fun runExploit(pair: CpuPair, onLog: (String) -> Unit): Int

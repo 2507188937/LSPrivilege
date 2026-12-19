@@ -127,8 +127,10 @@ data class ExecutionFieldValue(
     val overridden: Boolean,
 )
 
-/** Kernel log collection preference. */
+/** Debug-only export preferences shown by the hidden debug screen. */
 data class DebugSettings(
+    val exportEnabled: Boolean = true,
+    val exportLocation: String = "Download/lsprivilege-debug-log",
     val kernelLogEnabled: Boolean = true,
 )
 
