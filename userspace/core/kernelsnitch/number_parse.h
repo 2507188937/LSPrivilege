@@ -10,6 +10,7 @@
  * with ULONG_MAX. */
 
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
 
 namespace lsprivilege::kernelsnitch {

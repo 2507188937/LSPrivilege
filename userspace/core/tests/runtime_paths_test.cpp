@@ -4,6 +4,7 @@
 #include "../session/runtime_paths.h"
 
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 
 #include <string>

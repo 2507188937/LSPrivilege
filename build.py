@@ -327,13 +327,39 @@ def cmd_test(args: argparse.Namespace) -> None:
         run([resolve_cargo(), "test", "--release", *features], cwd=EXTRACT_DIR)
 
 
+def resolve_clang_tidy(primary_ndk: Path, props: dict[str, str]) -> tuple[Path, Path]:
+    ndk_candidates: list[Path] = [primary_ndk]
+    for var in ("ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK_LATEST_HOME", "NDK_ROOT"):
+        val = os.environ.get(var)
+        if val:
+            ndk_candidates.append(Path(val))
+    sdk_raw = props.get("sdk.dir") or os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    if sdk_raw:
+        ndk_parent = Path(sdk_raw) / "ndk"
+        if ndk_parent.is_dir():
+            for ver in sorted((p for p in ndk_parent.iterdir() if p.is_dir()), reverse=True):
+                ndk_candidates.append(ver)
+    prebuilt = host_prebuilt_tag()
+    for cand_ndk in ndk_candidates:
+        tidy = ndk_tool(cand_ndk, "clang-tidy")
+        if tidy.is_file():
+            sysroot = cand_ndk / "toolchains" / "llvm" / "prebuilt" / prebuilt / "sysroot"
+            return tidy, sysroot
+    on_path = shutil.which("clang-tidy")
+    if on_path:
+        sysroot = primary_ndk / "toolchains" / "llvm" / "prebuilt" / prebuilt / "sysroot"
+        return Path(on_path), sysroot
+    fail("clang-tidy not found in NDK or PATH")
+    raise AssertionError("unreachable")
+
+
 def cmd_lint(args: argparse.Namespace) -> None:
     props = read_local_properties()
     ndk, _ = resolve_ndk(props, required=True)
     assert ndk is not None
     api = str(args.api)
-    tidy = str(ndk_tool(ndk, "clang-tidy"))
-    sysroot = ndk / "toolchains" / "llvm" / "prebuilt" / host_prebuilt_tag() / "sysroot"
+    tidy_path, sysroot = resolve_clang_tidy(ndk, props)
+    tidy = str(tidy_path)
     sources = parse_makefile_cxx_srcs()
     print(f"+ [userspace] running clang-tidy on {len(sources)} C++ units (API {api})...", flush=True)
 
