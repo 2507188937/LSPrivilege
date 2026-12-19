@@ -11,13 +11,21 @@ and native.
 
 > **Two version names**, not one sequence:
 > - **Profile schema version**: the HOCON profile generation, carried by
->   `schema_version` (section 2).
+>   `schema_version`:
+>   - `schema_version = 1` (**stable**): exact `uname -r` offset profiles for
+>     the `cve_2026_43499` backend (sections 0 to 10). **All contributor PRs
+>     must use `schema_version = 1`.**
+>   - `schema_version = 2` (**unstable / experimental**): draft multi-backend
+>     and generic strategy format (section 12). Not finalized; **do not use in
+>     contributed profiles yet**.
 > - **Binary wire version**: the PRIV1 transport version after magic
 >   `0x0D000721`. The writer emits wire version `2` (object sections, section
 >   9). Kotlin and native are bound to the same version.
 >
-> Sections 0 to 10 describe the current v2 configuration. The legacy v1 JSON
-> import path is Kotlin-side only and is collected in section 11.
+> Sections 0 to 10 describe the stable `schema_version = 1` configuration used
+> by `cve_2026_43499`. The legacy JSON import path (`offsets.json`) is
+> Kotlin-side only and is collected in section 11. Multi-backend `schema_version
+> = 2` (unstable) is summarized in section 12.
 
 ## 0. File format (HOCON)
 
@@ -91,7 +99,7 @@ offset { init_task = 34464384, init_cred = 34538824 }
 | Field | Type | Meaning |
 |---|---|---|
 | `release` | string | Must match the device's `uname -r` exactly (case and suffix). Template files never participate in matching |
-| `schema_version` | int | Always `1` |
+| `schema_version` | int | `1` for stable `cve_2026_43499` profiles (`2` is unstable/experimental; see section 12) |
 | `kernel_major` | int | `5` or `6`; used for address resolution and sanity checks, not route selection |
 | `route` | object | Explicit route parent with exactly one branch; see section 3 |
 | `fallback` | object | Fallback declaration (`to` plus an optional `route` branch); see section 3 |
@@ -287,9 +295,9 @@ via SAF.
   imported offsets is treated as unsupported.
 - A template carries only core fields (plus the core `include`s); execution
   tuning is provided by the resolver from `execution-*.conf`, so copying a
-  template needs no tuning `include`. Synchronized copies live in
-  `docs/kernel_profiles/templates/`; the originals under assets can be viewed
-  with adb.
+  template needs no tuning `include`. The authoritative templates live under
+  `app/src/main/assets/kernel_profiles/*-template.conf`, with per-family guides
+  in `docs/kernel_profiles/templates/`.
 
 ## 9. Native transport and parsing
 
@@ -304,10 +312,12 @@ version-bound and there is no legacy decode.
   `u8 name_len + name + u32 entry_count`, then per entry `u8 key_len + key + u64 value`.
   Presence is carried by key occurrence (an omitted field differs from a provided 0),
   values are raw u64 bit patterns (signed values use two's complement) and are never
-  clamped, only the active route's `route.*` section is written or accepted, unknown
-  sections/keys are ignored and duplicate keys are last-wins. `middleware` carries the
-  route. The authoritative section/key tables are `profile/binary.cpp` (`kSections`);
-  the Kotlin object sections in `NativeProfile.kt` must follow them exactly.
+  clamped, only the active route's `route.*` section is written or accepted, backend-private
+  parameters for non-`cve_2026_43499` backends travel in `backend.<name>` sections, unknown
+  sections/keys are ignored and duplicate keys are last-wins. `frontend`, `backend`, and
+  `middleware` carry component wire IDs. The authoritative section/key tables are
+  `userspace/core/profile/binary.cpp` (`kSections`); the Kotlin object sections in
+  `NativeProfile.kt` must follow them exactly.
 - App invocation: direct and Shizuku both pass the profile on **stdin** with
   `--lsprivilege-app-call`. The app does not write `active-profile.bin`.
   For CLI runs, `--load-prebuilt-profile <bin>` reads an exported PRIV1 file.
@@ -338,8 +348,7 @@ version-bound and there is no legacy decode.
    `include` it in a device profile.
 3. Change `execution` only with device measurements; otherwise keep the
    defaults.
-4. Verify locally: `make -C src native-host-tests` (profile decode/validation
-   vectors) and `./gradlew :app:assembleDebug`.
+4. Verify locally: `python3 build.py test` and `python3 build.py apk`.
 5. When renaming or regrouping fields, update `FieldLabels.kt` +
    `values*/strings.xml` and, when relevant, `docs/kernel_profiles/defaults*.md`.
 
@@ -377,3 +386,31 @@ exclusively (section 9); the v1 path is Kotlin-side and self-contained.
   storage, snapshots, and exports are always HOCON.
 - Native has no v1 parser: the native `legacy/` JSON decoder was removed; a v1
   document is converted to v2 on the Kotlin side before transport.
+
+## 12. Multi-backend `schema_version = 2` (Unstable / Do Not Use)
+
+> **Warning (Unstable):** `schema_version = 2` is an **unfinalized draft** for
+> multi-backend and offset-independent generic strategies. Its fields, matching
+> rules, and serialization are **subject to breaking changes**. Contributors
+> **must not** use or submit `schema_version = 2` profiles yet — continue using
+> `schema_version = 1` for all `cve_2026_43499` device profiles.
+
+Unlike `schema_version = 1` (which binds one file to one exact `uname -r` and
+the `cve_2026_43499` offset tables), `schema_version = 2` decouples profiles
+from fixed `release` strings and kernel-internal struct layouts:
+
+- **Identity & pipeline**: keyed by `id` (plus display `title`), declaring
+  `pipeline { frontend, backend, route, fallback }`.
+- **Declarative matching (`match`)**: matches unprivileged device facts without
+  hardcoding `release` (`uname_exact`, `kernel_min`/`kernel_max`, `kmi`,
+  `sdk_min`/`sdk_max`, `security_patch_max`, `exclude_brands`, or `any = true`).
+- **Strategy metadata (`strategy`)**: `tier` (`exact_verified` / `generic` /
+  `experimental`), `priority`, `auto_probe`, `stop_chain_on_dirty`, and
+  `recommend_shizuku`.
+- **Backend-private `config`**: holds backend-specific options without
+  requiring `task_struct`, `cred`, or `offset` blocks. Non-`cve_2026_43499`
+  backends serialize numeric/boolean `config` entries into a `backend.<name>`
+  PRIV1 v2 section.
+- **Index registration**: `index.conf` accepts an optional `strategies` array
+  alongside exact `profiles`. Existing `schema_version = 1` files are
+  normalized into the same internal model at read time with no file changes.

@@ -10,11 +10,17 @@
 
 > **两个版本名不是同一条序列**：
 > - **Profile schema 版本**：HOCON 配置代际，由每份 profile 的 `schema_version`
->   字段表达（见第 2 节）。
+>   字段表达：
+>   - `schema_version = 1`（**稳定版**）：面向 `cve_2026_43499` 后端的精确 `uname -r`
+>     偏移配置（第 0 到 10 节）。**所有社区贡献的配置 PR 必须继续使用 `schema_version = 1`。**
+>   - `schema_version = 2`（**不稳定 / 实验性**）：面向多后端与通用策略的草案格式
+>     （第 12 节），尚未定稿，**贡献者暂时不要使用或提交**。
 > - **Binary wire 版本**：magic `0x0D000721` 之后的 PRIV1 传输版本。writer 写
 >   wire version `2`（对象分段，见第 9 节）。Kotlin 与 native 版本绑定。
 >
-> 第 0 到 10 节描述当前 v2 配置。旧 v1 JSON 导入路径仅在 Kotlin 侧，集中见第 11 节。
+> 第 0 到 10 节描述 `cve_2026_43499` 使用的稳定 `schema_version = 1` 配置。旧 JSON
+> 导入路径（`offsets.json`）仅在 Kotlin 侧，集中见第 11 节。多后端 `schema_version = 2`
+> （不稳定）见第 12 节。
 
 ## 0. 文件格式（HOCON）
 
@@ -79,7 +85,7 @@ offset { init_task = 34464384, init_cred = 34538824 }
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `release` | string | 必须与设备 `uname -r` 完全一致（区分大小写/后缀）。模板文件不参与匹配 |
-| `schema_version` | int | 固定为 `1` |
+| `schema_version` | int | 稳定 `cve_2026_43499` 配置填 `1`（`2` 为不稳定实验格式，见第 12 节） |
 | `kernel_major` | int | `5` 或 `6`；用于地址解析与合法性检查，不决定路由 |
 | `route` | object | 显式路由父项，只含一个分支，见第 3 节 |
 | `fallback` | object | 回退声明（`to` + 可选 `route` 分支），见第 3 节 |
@@ -255,8 +261,9 @@ preset 由 resolver（以及 Gradle exporter）直接加载，设备 profile 不
   模板**不参与设备匹配，也不做自动回退**。设备无精确命中且无 imported 时视为
   不支持。
 - 模板只含 core 字段（以及 core 的 include）；execution 调优由 resolver 从
-  `execution-*.conf` 提供，复制模板无需补 tuning include。仓库内的同步副本见
-  `docs/kernel_profiles/templates/`，assets 中的原文件可用 adb 查看。
+  `execution-*.conf` 提供，复制模板无需补 tuning include。权威模板文件位于
+  `app/src/main/assets/kernel_profiles/*-template.conf`，各版本族说明文档见
+  `docs/kernel_profiles/templates/`。
 
 ## 9. native 传输与解析
 
@@ -269,10 +276,11 @@ v2 是唯一版本：Kotlin 与 native 版本绑定，不做旧版本兼容解�
   `u8 name_len + name + u32 entry_count`，每个条目为
   `u8 key_len + key + u64 value`。
   presence 由键是否出现表达（缺席 ≠ 提供的 0）；值为 u64 原始位型（有符号为
-  二补数），不做 clamp；只写/接受**当前 route** 的 `route.*` section；未知
-  section/键忽略；重复键 last-wins。`middleware` 承载 route。权威 section/键表在
-  `profile/binary.cpp`（`kSections`），`NativeProfile.kt` 的对象 section 必须
-  逐字对齐。
+  二补数），不做 clamp；只写/接受**当前 route** 的 `route.*` section；非 `cve_2026_43499`
+  后端的私有参数通过 `backend.<name>` section 传输；未知 section/键忽略；重复键
+  last-wins。`frontend`、`backend`、`middleware` 承载各组件的 wire ID。权威
+  section/键表在 `userspace/core/profile/binary.cpp`（`kSections`），`NativeProfile.kt`
+  的对象 section 必须逐字对齐。
 - App 调用：direct 与 Shizuku 均通过 `--lsprivilege-app-call` 从 **stdin** 传入
   profile，不写入 `active-profile.bin`。命令行运行时，
   `--load-prebuilt-profile <bin>` 从导出的 PRIV1 文件读取。
@@ -296,8 +304,7 @@ v2 是唯一版本：Kotlin 与 native 版本绑定，不做旧版本兼容解�
    （`execution-tuning.conf` / `execution-<route>.conf`）由 resolver 作为 preset
    加载，设备 profile 不要 include。
 3. 修改 `execution` 需要设备实测依据；否则保持 defaults。
-4. 本地验证：`make -C src native-host-tests`（profiles 解码/校验向量）与
-   `./gradlew :app:assembleDebug`。
+4. 本地验证：`python3 build.py test` 与 `python3 build.py apk`。
 5. 修改字段命名/分组时同步更新：`FieldLabels.kt` + `values*/strings.xml`、
    可能的 `docs/kernel_profiles/defaults*.md`。
 
@@ -332,3 +339,27 @@ v2（见第 9 节），v1 路径仅在 Kotlin 侧且自包含。
 - 旧版 JSON 缓存**不迁移、启动即丢弃**。内部存储、快照与导出始终为 HOCON。
 - native 无 v1 解析器：native 侧 `legacy/` JSON 解码器已删除；v1 文档在传输前
   已由 Kotlin 侧转成 v2。
+
+## 12. 多后端 `schema_version = 2`（不稳定，暂勿使用）
+
+> **警告（不稳定）：** `schema_version = 2` 是面向多后端及不依赖内核内部精细结构的
+> 通用策略所设计的**未定稿草案**，其字段、匹配规则与序列化细节**随时可能发生破坏性
+> 变更**。在正式确认定稿前，**请贡献者不要编写或提交 `schema_version = 2` 配置**
+> ——所有 `cve_2026_43499` 设备配置仍请统一使用 `schema_version = 1`。
+
+与 `schema_version = 1`（强绑定单一精确 `uname -r` 与 `cve_2026_43499` 内核偏移表）
+不同，`schema_version = 2` 允许解耦写死的 `release` 与精细内核结构体偏移：
+
+- **标识与管线（`id` / `pipeline`）**：以 `id` 为主键（附带展示名 `title`），显式
+  声明 `pipeline { frontend, backend, route, fallback }`。
+- **声明式匹配（`match`）**：基于用户态可采集的设备特征匹配，不必写死 `release`
+  （支持 `uname_exact`、`kernel_min`/`kernel_max`、`kmi`、`sdk_min`/`sdk_max`、
+  `security_patch_max`、`exclude_brands` 或 `any = true`）。
+- **策略元数据（`strategy`）**：声明 `tier`（`exact_verified` / `generic` /
+  `experimental`）、`priority`、`auto_probe`、`stop_chain_on_dirty` 与
+  `recommend_shizuku`。
+- **后端私有区（`config`）**：存放后端自有配置项，不要求提供 `task_struct`、`cred`
+  或 `offset` 块；非 `cve_2026_43499` 后端的数值/布尔配置会编码到 PRIV1 v2 的
+  `backend.<name>` section 中。
+- **索引扩展**：`index.conf` 在精确 `profiles` 之外可附带 `strategies` 列表；存量
+  `schema_version = 1` 文件在读取时自动归一化到同一内部模型，无需修改原文件。
