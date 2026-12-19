@@ -44,11 +44,13 @@ namespace lsprivilege::route::tcp_zerocopy {
         punch_go.store(0);
         punch_stop.store(1);
         while (race->consumer_inflight.load()) {
-            __asm__ volatile (
-
-
-            "yield"
-            ::: "memory");
+#if defined(__aarch64__)
+            __asm__ volatile ("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+            __asm__ volatile ("pause" ::: "memory");
+#else
+            __asm__ volatile ("" ::: "memory");
+#endif
         }
         status.kernel_disarmed = 1;
     }
