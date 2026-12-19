@@ -27,10 +27,6 @@
 <string name="cpu_pair_custom">Personalizado (%1$s)</string>
 <string name="cpu_pair_label">Núcleos de CPU</string>
 <string name="debug_build_hint">Use uma compilação de depuração para obter uma saída de log mais detalhada</string>
-<string name="debug_export_location">Salvar localização</string>
-<string name="debug_export_location_unsupported">Escolha uma pasta no armazenamento interno (por exemplo, Download)</string>
-<string name="debug_export_log">Exportar log de depuração para arquivo</string>
-<string name="debug_export_log_summary">Grave o log de ataque e despeje no armazenamento</string>
 <string name="debug_kernel_log">Exportar log do kernel</string>
 <string name="debug_kernel_log_summary">Salve dmesg e pstore com o log de ataque</string>
 <string name="debug_profile_override">Substituições de parâmetros avançados</string>

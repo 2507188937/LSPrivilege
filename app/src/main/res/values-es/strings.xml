@@ -104,11 +104,7 @@
     <string name="dialog_dismiss">Descartar</string>
     <string name="dialog_open_guide">Abrir guía</string>
     <string name="execution_save_failed">No se han podido guardar los ajustes manuales de ejecución</string>
-    <string name="debug_export_log">Exportar el registro de depuración a un archivo</string>
-    <string name="debug_export_log_summary">Guarda el registro del ataque y los volcados en el almacenamiento</string>
     <string name="debug_build_hint">Usa una compilación de depuración para obtener un registro más detallado</string>
-    <string name="debug_export_location">Ubicación de guardado</string>
-    <string name="debug_export_location_unsupported">Elige una carpeta del almacenamiento interno (p. ej., Download)</string>
     <string name="debug_kernel_log">Exportar registro del kernel</string>
     <string name="debug_kernel_log_summary">Guarda dmesg y pstore junto con el registro del ataque</string>
     <string name="debug_profile_override">Ajustes manuales avanzados de parámetros</string>

@@ -56,10 +56,7 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
         const val UserProfilesDirectoryName = "user_profiles"
         const val EditSessionPreferences = "lsprivilege_edit_session"
         const val ExtractBinaryName = "libextract.so"
-        const val DefaultDebugLocation = "Download/lsprivilege-debug-log"
         const val PrefForceAttackTest = "force_attack_test"
-        const val PrefDebugExportEnabled = "debug_export_enabled"
-        const val PrefDebugExportLocation = "debug_export_location"
         const val PrefDebugKernelLogEnabled = "debug_kernel_log_enabled"
         const val PrefDebugProfileOverrides = "debug_profile_overrides"
         const val PrefSelectedStrategyId = "selected_strategy_id"
@@ -363,31 +360,13 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
 
     override fun profileController(): ProfileConfigController = profileController
 
-    /* debug-ui: preferences for the hidden debug screen. */
+    /* Kernel log collection preference. */
     override suspend fun debugSettings(): DebugSettings = DebugSettings(
-        exportEnabled = preferences.getBoolean(PrefDebugExportEnabled, true),
-        exportLocation = normalizeDebugLocation(preferences.getString(PrefDebugExportLocation, null)),
         kernelLogEnabled = preferences.getBoolean(PrefDebugKernelLogEnabled, true),
     )
 
-    override fun setDebugExportEnabled(enabled: Boolean) {
-        preferences.edit { putBoolean(PrefDebugExportEnabled, enabled) }
-    }
-
-    override fun setDebugExportLocation(location: String) {
-        preferences.edit { putString(PrefDebugExportLocation, normalizeDebugLocation(location)) }
-    }
-
     override fun setDebugKernelLogEnabled(enabled: Boolean) {
         preferences.edit { putBoolean(PrefDebugKernelLogEnabled, enabled) }
-    }
-
-    private fun normalizeDebugLocation(value: String?): String {
-        val cleaned = value.orEmpty().trim().trim('/').replace(Regex("/{2,}"), "/")
-        val safe = cleaned.takeIf { candidate ->
-            candidate.isNotEmpty() && candidate.split('/').none { it == ".." || it == "." }
-        }
-        return safe ?: DefaultDebugLocation
     }
 
     /* Profile configuration now lives in AndroidProfileConfigController: the
@@ -553,25 +532,24 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
     }
 
     override suspend fun runExploit(pair: CpuPair, onLog: (String) -> Unit): Int =
-        withDebugAttackLog("direct", onLog) { archivedLog, debugDir, writeSidecar ->
-            runOrchestratedExploit(pair, useShizuku = false, archivedLog, debugDir, writeSidecar)
+        withKernelLog(onLog) { liveLog, kernelLogDir ->
+            runOrchestratedExploit(pair, useShizuku = false, liveLog, kernelLogDir)
         }
 
     override suspend fun runExploitWithShizuku(pair: CpuPair, onLog: (String) -> Unit): Int =
-        withDebugAttackLog("shizuku", onLog) { archivedLog, debugDir, writeSidecar ->
-            runOrchestratedExploit(pair, useShizuku = true, archivedLog, debugDir, writeSidecar)
+        withKernelLog(onLog) { liveLog, kernelLogDir ->
+            runOrchestratedExploit(pair, useShizuku = true, liveLog, kernelLogDir)
         }
 
     private suspend fun runOrchestratedExploit(
         pair: CpuPair,
         useShizuku: Boolean,
-        archivedLog: (String) -> Unit,
-        debugDir: String?,
-        writeSidecar: (String, ByteArray) -> Boolean,
+        liveLog: (String) -> Unit,
+        kernelLogDir: String?,
     ): Int {
         val release = System.getProperty("os.version", "").orEmpty()
         activeDirtyBootRecord()?.let { dirty ->
-            archivedLog("<s> blocked: previous dirty exit (${dirty.reason}); reboot required")
+            liveLog("<s> blocked: previous dirty exit (${dirty.reason}); reboot required")
             return 1
         }
         val facts = currentDeviceFacts(release, resolveSocName())
@@ -587,9 +565,8 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
                 release = release,
                 pair = pair,
                 useShizuku = useShizuku,
-                archivedLog = archivedLog,
-                debugDir = debugDir,
-                writeSidecar = writeSidecar,
+                liveLog = liveLog,
+                kernelLogDir = kernelLogDir,
             )
             if (exitCode == 0) {
                 clearDirtyBoot()
@@ -603,7 +580,7 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
         val session = ProbeOrchestrator.runQueue(
             queue = queue,
             onAttemptStart = { index, total, candidate ->
-                archivedLog(
+                liveLog(
                     "<k> [probe ${index + 1}/$total] ${candidate.descriptor.title} " +
                         "(${candidate.descriptor.backend.token})",
                 )
@@ -611,16 +588,16 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
             onAttemptFinished = { index, total, record ->
                 when (val outcome = record.outcome) {
                     ProbeOutcome.Succeeded ->
-                        archivedLog("<k> [probe ${index + 1}/$total] succeeded")
+                        liveLog("<k> [probe ${index + 1}/$total] succeeded")
 
                     is ProbeOutcome.CleanSkip ->
-                        archivedLog("<k> [probe ${index + 1}/$total] skipped cleanly: ${outcome.reason}")
+                        liveLog("<k> [probe ${index + 1}/$total] skipped cleanly: ${outcome.reason}")
 
                     is ProbeOutcome.CleanFailure ->
-                        archivedLog("<k> [probe ${index + 1}/$total] clean failure: ${outcome.reason}")
+                        liveLog("<k> [probe ${index + 1}/$total] clean failure: ${outcome.reason}")
 
                     is ProbeOutcome.DirtyFailure ->
-                        archivedLog("<k> [probe ${index + 1}/$total] dirty failure: ${outcome.reason}")
+                        liveLog("<k> [probe ${index + 1}/$total] dirty failure: ${outcome.reason}")
                 }
             },
         ) { candidate ->
@@ -629,9 +606,8 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
                 release = release,
                 pair = pair,
                 useShizuku = useShizuku,
-                archivedLog = archivedLog,
-                debugDir = debugDir,
-                writeSidecar = writeSidecar,
+                liveLog = liveLog,
+                kernelLogDir = kernelLogDir,
             )
             when (code) {
                 0 -> ProbeOutcome.Succeeded
@@ -651,7 +627,7 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
                 val last = session.attempts.lastOrNull()
                 val reason = (last?.outcome as? ProbeOutcome.DirtyFailure)?.reason ?: "dirty exit"
                 markDirtyBoot(last?.candidate?.descriptor?.id ?: release, reason)
-                archivedLog("<s> probe chain halted: dirty exit recorded; reboot required")
+                liveLog("<s> probe chain halted: dirty exit recorded; reboot required")
                 session.exitCode
             }
 
@@ -664,9 +640,8 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
         release: String,
         pair: CpuPair,
         useShizuku: Boolean,
-        archivedLog: (String) -> Unit,
-        debugDir: String?,
-        writeSidecar: (String, ByteArray) -> Boolean,
+        liveLog: (String) -> Unit,
+        kernelLogDir: String?,
     ): Int {
         val config = if (descriptor != null && descriptor.schemaVersion >= 2) {
             profileController.loadStrategy(descriptor, release, pair)
@@ -688,25 +663,24 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
                 runSteps = backendSpec.runSteps,
                 backendToken = backendSpec.kind.token,
                 strategyId = strategyId,
-                onLog = archivedLog,
-                debugDir = debugDir,
-                writeSidecar = writeSidecar,
+                onLog = liveLog,
+                kernelLogDir = kernelLogDir,
             )
         }
 
-        archivedLog("<s> resolving profile")
-        archivedLog(
+        liveLog("<s> resolving profile")
+        liveLog(
             "<s> profile resolved hasProfile=${config.hasProfile} " +
                 "blob=${profileBlob?.size ?: 0} invalid=${config.invalidPaths.size}",
         )
         return when {
             !config.hasProfile || profileBlob == null -> {
-                archivedLog("<s> error: profile is unavailable for $release")
+                liveLog("<s> error: profile is unavailable for $release")
                 CleanSkipExitCode
             }
 
             config.invalidPaths.isNotEmpty() -> {
-                archivedLog(
+                liveLog(
                     "<s> error: profile has ${config.invalidPaths.size} invalid field(s): " +
                         config.invalidPaths.take(6).joinToString(),
                 )
@@ -719,13 +693,12 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
                 } else {
                     profileBlob
                 }
-                dumpRuntimeProfile(archivedLog, writeSidecar, release, pair, runtimeBlob)
-                archivedLog("<b> starting UserService")
+                liveLog("<b> starting UserService")
                 resetRunState(backendSpec.runSteps, backendSpec.kind.token, strategyId)
                 shizukuRunner.run(
                     pair, safeModeEnabled,
-                    forceAttackTest, profileBlob, debugDir,
-                    selectedManagerPackage(), archivedLog,
+                    forceAttackTest, profileBlob, kernelLogDir,
+                    selectedManagerPackage(), liveLog,
                 ) { step, status ->
                     if (status == "disabled") clearRunState() else applyRunStatus(step, status)
                 }
@@ -808,63 +781,19 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
         }.getOrNull()
     }
 
-    private suspend fun withDebugAttackLog(
-        entry: String,
+    private suspend fun withKernelLog(
         onLog: (String) -> Unit,
-        run: suspend ((String) -> Unit, String?, (String, ByteArray) -> Boolean) -> Int,
+        run: suspend ((String) -> Unit, String?) -> Int,
     ): Int {
         val settings = debugSettings()
-        if (!settings.exportEnabled) return run(onLog, null) { _, _ -> false }
-        val archive = DebugAttackLog.open(appContext, entry, settings.exportLocation)
-        if (archive == null) {
-            onLog("<k> warning: cannot create ${settings.exportLocation} debug log")
-            return run(onLog, null) { _, _ -> false }
+        val kernelLogDir = if (settings.kernelLogEnabled) {
+            File(filesDir, "kernel-logs/run-${System.currentTimeMillis()}").apply {
+                mkdirs()
+            }.absolutePath
+        } else {
+            null
         }
-        val archivedLog: (String) -> Unit = { line ->
-            runCatching { archive.append(line) }
-            onLog(line)
-        }
-        val writeSidecar: (String, ByteArray) -> Boolean = { name, bytes ->
-            runCatching { archive.writeSidecar(name, bytes) }.getOrDefault(false)
-        }
-        return try {
-            /* First line of every archived run log: which app build produced it. */
-            archivedLog(
-                "<k> LSPrivilege ${BuildConfig.VERSION_NAME}+${BuildConfig.VERSION_CODE} " +
-                    "build ${BuildInfo.BUILD_TIME_LABEL}",
-            )
-            archivedLog("<k> debug log: ${archive.folderPath}/${archive.displayName}")
-            archivedLog("<k> debug dump dir: ${archive.folderFile.absolutePath}")
-            run(
-                archivedLog,
-                if (settings.kernelLogEnabled) archive.folderFile.absolutePath else null,
-                writeSidecar,
-            )
-        } finally {
-            runCatching { archive.close() }
-        }
-    }
-
-    /**
-     * Writes the effective runtime profile into the attempt folder: the resolved
-     * HOCON (`profile.conf`) and the exact PRIV1 v2 bytes handed to native
-     * (`profile.bin`). No-op when debug export is disabled.
-     */
-    private fun dumpRuntimeProfile(
-        log: (String) -> Unit,
-        writeSidecar: (String, ByteArray) -> Boolean,
-        release: String,
-        pair: CpuPair,
-        blob: ByteArray?,
-    ) {
-        val conf = runCatching { profileController.renderResolvedForDebug(release, pair) }.getOrNull()
-        val confWritten = conf?.let {
-            writeSidecar("profile.conf", it.toByteArray(StandardCharsets.UTF_8))
-        } ?: false
-        val blobWritten = blob?.let { writeSidecar("profile.bin", it) } ?: false
-        if (confWritten || blobWritten) {
-            log("<k> runtime profile written: profile.conf/profile.bin")
-        }
+        return run(onLog, kernelLogDir)
     }
 
     override fun requestShizukuPermission() = shizukuRunner.requestPermission()
@@ -881,8 +810,7 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
         backendToken: String,
         strategyId: String,
         onLog: (String) -> Unit,
-        debugDir: String?,
-        writeSidecar: (String, ByteArray) -> Boolean,
+        kernelLogDir: String?,
     ): Int {
         val workDir = filesDir
         return try {
@@ -925,7 +853,6 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
             if (safeModeEnabled) {
                 resolvedBlob = NativeProfileDocument.patchSafeMode(resolvedBlob) ?: resolvedBlob
             }
-            dumpRuntimeProfile(onLog, writeSidecar, release, pair, resolvedBlob)
             val ksuOffset = AtomicLong()
             val nativeOffset = AtomicLong()
             val processRef = AtomicReference<Process?>(null)
@@ -958,8 +885,8 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
             if (forceAttackTest) {
                 argv += "--force-attack"
             }
-            if (!debugDir.isNullOrEmpty()) {
-                argv += listOf("--dump-kernel-log", debugDir)
+            if (!kernelLogDir.isNullOrEmpty()) {
+                argv += listOf("--dump-kernel-log", kernelLogDir)
             }
             val command = ProcessBuilder(argv)
                 .directory(workDir)

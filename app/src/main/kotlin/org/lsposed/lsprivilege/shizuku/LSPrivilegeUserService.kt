@@ -25,10 +25,10 @@ class LSPrivilegeUserService(private val context: Context) : ILSPrivilegeUserSer
         safeMode: Boolean,
         forceAttack: Boolean,
         profileBlob: ByteArray,
-        debugDir: String?,
+        kernelLogDir: String?,
         callback: ILSPrivilegeCallback,
         statusCallback: ILSPrivilegeStatusCallback,
-    ) = runExploitAsManager(primaryCpu, consumerCpu, safeMode, forceAttack, profileBlob, debugDir, null, callback, statusCallback)
+    ) = runExploitAsManager(primaryCpu, consumerCpu, safeMode, forceAttack, profileBlob, kernelLogDir, null, callback, statusCallback)
 
     override fun runExploitAsManager(
         primaryCpu: Int,
@@ -36,7 +36,7 @@ class LSPrivilegeUserService(private val context: Context) : ILSPrivilegeUserSer
         safeMode: Boolean,
         forceAttack: Boolean,
         profileBlob: ByteArray,
-        debugDir: String?,
+        kernelLogDir: String?,
         managerPackage: String?,
         callback: ILSPrivilegeCallback,
         statusCallback: ILSPrivilegeStatusCallback,
@@ -102,8 +102,8 @@ class LSPrivilegeUserService(private val context: Context) : ILSPrivilegeUserSer
                 if (forceAttack) {
                     argv += "--force-attack"
                 }
-                if (!debugDir.isNullOrEmpty()) {
-                    argv += listOf("--dump-kernel-log", debugDir)
+                if (!kernelLogDir.isNullOrEmpty()) {
+                    argv += listOf("--dump-kernel-log", kernelLogDir)
                 }
                 callback.onLog("<b> starting native: ${binary.absolutePath}")
                 ProcessBuilder(argv)

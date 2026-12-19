@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.provider.DocumentsContract
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Toast
@@ -45,10 +44,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-    private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-        viewModel.onDebugExportLocationPicked(uri?.let(::documentTreeRelativePath))
-    }
-
     private val profileDocumentCreator =
         /* octet-stream, not text/plain: SAF appends ".txt" to a text/plain
          * document whose name is not a recognised text extension, which turned
@@ -56,14 +51,6 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
             viewModel.onExportProfileDocumentPicked(uri?.toString())
         }
-
-    /** Maps a SAF tree URI to the external-storage-relative MediaStore path. */
-    private fun documentTreeRelativePath(uri: Uri): String? {
-        val documentId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
-            ?: return null
-        if (!documentId.startsWith("primary:")) return null
-        return documentId.substringAfter(':').trim('/').ifEmpty { null }
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,8 +86,6 @@ class MainActivity : ComponentActivity() {
                     else -> documentPicker.launch(mimeTypes)
                 }
             }
-
-            LSPrivilegeEffect.PickDebugFolder -> folderPicker.launch(null)
 
             is LSPrivilegeEffect.CreateProfileDocument ->
                 profileDocumentCreator.launch(effect.suggestedName)
@@ -212,8 +197,6 @@ private fun LSPrivilegeRoute(
             override fun onCloseAdvanced() = viewModel.onCloseAdvanced()
             override fun onShowAbout() = viewModel.onShowAbout()
             override fun onCloseAbout() = viewModel.onCloseAbout()
-            override fun onDebugExportChanged(enabled: Boolean) = viewModel.onDebugExportChanged(enabled)
-            override fun onDebugExportLocationPick() = viewModel.onDebugExportLocationPick()
             override fun onDebugKernelLogChanged(enabled: Boolean) =
                 viewModel.onDebugKernelLogChanged(enabled)
 

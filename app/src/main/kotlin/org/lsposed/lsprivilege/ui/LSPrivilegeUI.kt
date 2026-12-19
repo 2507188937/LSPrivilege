@@ -145,8 +145,6 @@ data class LSPrivilegeUiState(
     val executionFields: List<ExecutionFieldValue> = emptyList(),
     val executionEditing: Map<String, String> = emptyMap(),
     val advancedScreenVisible: Boolean = false,
-    val debugExportEnabled: Boolean = true,
-    val debugExportLocation: String = "",
     val debugKernelLogEnabled: Boolean = true,
     val aboutVisible: Boolean = false,
     val parametersVisible: Boolean = false,
@@ -234,8 +232,6 @@ interface LSPrivilegeActions {
     fun onCloseAdvanced()
     fun onShowAbout()
     fun onCloseAbout()
-    fun onDebugExportChanged(enabled: Boolean)
-    fun onDebugExportLocationPick()
     fun onDebugKernelLogChanged(enabled: Boolean)
     fun onOpenParameters()
     fun onCloseParameters()

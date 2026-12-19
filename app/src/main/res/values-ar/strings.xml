@@ -104,11 +104,7 @@
     <string name="dialog_dismiss">تجاهل</string>
     <string name="dialog_open_guide">فتح الدليل</string>
     <string name="execution_save_failed">تعذّر حفظ أوفررايدز التنفيذ</string>
-    <string name="debug_export_log">تصدير سجل التصحيح إلى ملف</string>
-    <string name="debug_export_log_summary">حفظ سجل الإكسبلويت والمقتطفات في الستوريج</string>
     <string name="debug_build_hint">استخدم إصدار debug للحصول على سجل أكثر تفصيلًا</string>
-    <string name="debug_export_location">مكان الحفظ</string>
-    <string name="debug_export_location_unsupported">اختر مجلدًا في الستوريج الداخلية، مثل Download</string>
     <string name="debug_kernel_log">تصدير سجل الكيرنل</string>
     <string name="debug_kernel_log_summary">حفظ dmesg وpstore مع سجل الإكسبلويت</string>
     <string name="debug_profile_override">أوفررايدز البارامترات المتقدمة</string>
