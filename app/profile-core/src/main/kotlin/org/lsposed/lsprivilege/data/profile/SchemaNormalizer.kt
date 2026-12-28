@@ -122,6 +122,9 @@ object SchemaNormalizer {
             is Number -> rec.toLong() == 1L
             else -> false
         }
+        val requirements = entry["requires"].asValueList().orEmpty()
+            .mapNotNull { StrategyRequirement.fromToken(it as? String) }
+            .toSet()
 
         return StrategyDescriptor(
             schemaVersion = 2,
@@ -140,14 +143,13 @@ object SchemaNormalizer {
             source = source,
             sourceFile = sourceFile,
             rawProfile = entry,
+            requirements = requirements,
         )
     }
 
     private fun parseMatchRule(node: ValueMap): StrategyMatchRule = StrategyMatchRule(
         unameExact = (node["uname_exact"] as? String)?.takeIf { it.isNotBlank() },
-        kernelMin = (node["kernel_min"] as? String)?.takeIf { it.isNotBlank() },
-        kernelMax = (node["kernel_max"] as? String)?.takeIf { it.isNotBlank() },
-        kmi = node["kmi"].asValueList().orEmpty().mapNotNull { (it as? String)?.takeIf(String::isNotBlank) },
+        kernels = parseKernelRanges(node),
         sdkMin = (node["sdk_min"] as? Number)?.toInt(),
         sdkMax = (node["sdk_max"] as? Number)?.toInt(),
         securityPatchMax = (node["security_patch_max"] as? String)?.takeIf { it.isNotBlank() },
@@ -155,4 +157,26 @@ object SchemaNormalizer {
             .mapNotNull { (it as? String)?.takeIf(String::isNotBlank) },
         any = (node["any"] as? Boolean) == true,
     )
+
+    private fun parseKernelRanges(node: ValueMap): List<KernelRange> {
+        if (!node.containsKey("kernels")) return emptyList()
+        val list = node["kernels"].asValueList()
+            ?: return listOf(KernelRange(kmi = ""))
+        return list.map { item ->
+            val entry = item.asValueMap()
+            KernelRange(
+                kmi = (entry?.get("kmi") as? String)?.trim().orEmpty(),
+                min = if (entry != null && entry.containsKey("min")) {
+                    (entry["min"] as? String)?.trim() ?: ""
+                } else {
+                    null
+                },
+                max = if (entry != null && entry.containsKey("max")) {
+                    (entry["max"] as? String)?.trim() ?: ""
+                } else {
+                    null
+                },
+            )
+        }
+    }
 }

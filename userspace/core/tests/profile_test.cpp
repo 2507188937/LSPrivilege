@@ -21,6 +21,10 @@ int32_t main(void) {
             .recommended_consumer_cpu = 3,
             .heap_prepare_max_attempts = 7,
         },
+        .dirtywrap = {
+            .trigger_timeout_ms = 1500,
+            .helper_timeout_ms = 2000,
+        },
     };
     lsprivilege::profile::TargetProfile profile = lsprivilege::profile::TargetProfile::from(&decoded);
     decoded.meta.kernel_major = 6;
@@ -32,6 +36,8 @@ int32_t main(void) {
     lsprivilege::profile::TcpZerocopyLayout tcp = profile.tcp_zerocopy_layout();
     const profile::execution_settings *execution =
             profile.execution();
+    const profile::DirtyWrapSettings *dirtywrap =
+            profile.dirtywrap();
 
     if (!profile.supports(lsprivilege::profile::RouteKind::MulticastWaiter) ||
         profile.supports(lsprivilege::profile::RouteKind::TcpZerocopy) ||
@@ -42,6 +48,10 @@ int32_t main(void) {
         select.compact_waiter.value_or(0) == 0 ||
         tcp.compact_waiter.value_or(0) == 0 ||
         !execution || execution->heap_prepare_max_attempts != 7 ||
+        !dirtywrap ||
+        dirtywrap->trigger_timeout_ms != 1500 ||
+        dirtywrap->helper_timeout_ms != 2000 ||
+        profile::TargetProfile{}.dirtywrap() != nullptr ||
         profile.mm_struct_stride(0x500) != 0x580) {
         fputs("target profile snapshot/accessor test failed\n", stderr);
         return 1;

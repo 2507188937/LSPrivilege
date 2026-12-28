@@ -37,7 +37,7 @@ namespace {
         return condition;
     }
 
-    lsprivilege::runtime::RunResult run_once() {
+    lsprivilege::runtime::RunResult run_once(bool force_attack = true) {
         lsprivilege::profile::kernel_offsets decoded{};
         decoded.meta.kernel_major = 6;
         decoded.execution.w1_attempts = 3;
@@ -51,7 +51,8 @@ namespace {
             lsprivilege::session::frontend::RootChildPolicy,
             lsprivilege::session::backend::Cve2026_43499Policy,
             lsprivilege::route::SelectPolicy>::run(
-            lsprivilege::session::g_exploit_session, decoded, nullptr, true);
+            lsprivilege::session::g_exploit_session, decoded, nullptr,
+            force_attack);
     }
 
     bool test_happy_path() {
@@ -110,6 +111,29 @@ namespace {
                      "selinux: verify_selinux retried twice");
         return ok;
     }
+    bool test_root_owned_skips_unforced() {
+        reset_script();
+        script().root_owned = true;
+        const auto result = run_once(false);
+        bool ok = true;
+        ok &= expect(result.code == lsprivilege::runtime::RunCode::DiagnosticStop,
+                     "rooted: unforced run stops diagnostically");
+        ok &= expect(count_calls("spawn") == 0, "rooted: no victim spawned");
+        ok &= expect(count_calls("route") == 0, "rooted: no route write");
+        return ok;
+    }
+
+    bool test_root_owned_forced_continues() {
+        reset_script();
+        script().root_owned = true;
+        const auto result = run_once(true);
+        bool ok = true;
+        ok &= expect(result.code == lsprivilege::runtime::RunCode::Completed,
+                     "rooted: forced run completes");
+        ok &= expect(count_calls("spawn") == 1,
+                     "rooted: forced run spawns the victim");
+        return ok;
+    }
 } // namespace
 
 int main() {
@@ -118,6 +142,8 @@ int main() {
     ok &= test_w2_retry_until_success();
     ok &= test_w2_exhausts_attempts();
     ok &= test_selinux_retry_then_w2();
+    ok &= test_root_owned_skips_unforced();
+    ok &= test_root_owned_forced_continues();
     if (ok) {
         std::puts("backend_dataflow_test: ok");
         return 0;

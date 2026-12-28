@@ -1,5 +1,6 @@
 package org.lsposed.lsprivilege.data.profile
 
+import org.lsposed.lsprivilege.data.asValueList
 import org.lsposed.lsprivilege.data.asValueMap
 import org.lsposed.lsprivilege.data.component.BackendKind
 import org.lsposed.lsprivilege.data.getLongAt
@@ -92,6 +93,23 @@ object ProfileResolver {
         return BackendRegistry.specFor(backend).validate(profile, route, fallbackTo)
     }
 
+    /** Validates the optional schema v2 `requires` list of prerequisite tokens. */
+    fun validateRequires(profile: Map<String, Any?>): List<ConfigError> {
+        if (!profile.containsKey("requires")) return emptyList()
+        val list = profile["requires"].asValueList()
+            ?: return listOf(ConfigError("requires", "must be a list of requirement tokens"))
+        val errors = mutableListOf<ConfigError>()
+        list.forEachIndexed { index, item ->
+            when (item) {
+                !is String -> errors += ConfigError("requires[$index]", "must be a string token")
+                else -> if (StrategyRequirement.fromToken(item) == null) {
+                    errors += ConfigError("requires[$index]", "unknown requirement $item")
+                }
+            }
+        }
+        return errors
+    }
+
     internal fun validateCve202643499(
         profile: Map<String, Any?>,
         route: String?,
@@ -108,6 +126,7 @@ object ProfileResolver {
                 errors += ConfigError(key, "unknown top-level key")
             }
         }
+        errors += validateRequires(profile)
         for (key in RequiredTopLevel) {
             if (!profile.containsKey(key)) {
                 errors += ConfigError(key, "missing required key")

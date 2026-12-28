@@ -1,7 +1,7 @@
 #ifndef LSPRIVILEGE_ROUTE_THREADS_HPP
 #define LSPRIVILEGE_ROUTE_THREADS_HPP
 
-#include "common.h"
+#include "memory/payload_builder.h"
 #include "support/status.hpp"
 
 namespace lsprivilege::race {

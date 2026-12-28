@@ -1,10 +1,22 @@
 #ifndef LSPRIVILEGE_EXPLOIT_OPS_HPP
 #define LSPRIVILEGE_EXPLOIT_OPS_HPP
 
-#include "common.h"
+#include "kernel/constants.hpp"
+#include "platform/selinux.hpp"
+#include "profile/model.h"
+#include "support/log_flush.hpp"
+#include "support/logging.h"
+#include "support/native_resource.hpp"
 #include "support/status.hpp"
+#include "support/time.h"
 
 #include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace lsprivilege::attack {
     /* Shared timeline and execution-settings accessors. These stay inline so the
@@ -29,19 +41,20 @@ namespace lsprivilege::attack {
     }
 
     inline int32_t check_selinux_off(void) {
-        lsprivilege::support::UniqueFd efd(open("/sys/fs/selinux/enforce", O_RDONLY | O_CLOEXEC));
-        if (!efd.valid()) {
-            /* untrusted_app often cannot read enforce while SELinux is enforcing. */
-            return 0;
-        }
-        std::array < char, 4 > b{};
-        read(efd.get(), b.data(), b.size());
-        return b[0] == '0';
+        /* untrusted_app often cannot read enforce while SELinux is enforcing,
+         * so OpenFailed is not treated as permissive. ReadFailed preserves the
+         * legacy zero-initialized-buffer outcome. */
+        const platform::EnforceStatus status = platform::read_enforce();
+        return (status == platform::EnforceStatus::Permissive ||
+                status == platform::EnforceStatus::ReadFailed)
+                       ? 1
+                       : 0;
     }
 
     inline int32_t enforce_readable(void) {
-        lsprivilege::support::UniqueFd efd(open("/sys/fs/selinux/enforce", O_RDONLY | O_CLOEXEC));
-        return efd.valid() ? 1 : 0;
+        return platform::read_enforce() != platform::EnforceStatus::OpenFailed
+                       ? 1
+                       : 0;
     }
 
     inline int32_t process_has_seccomp(void) {

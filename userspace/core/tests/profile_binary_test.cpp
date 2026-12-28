@@ -176,6 +176,147 @@ int32_t main(void) {
         assert(parsed.geometry.mcast_buffer_size.value_or(0) == 264);
     }
 
+    /* ---- DirtyWrap backend (id 3): route 0, backend section fields. ---- */
+    {
+        const std::string doc = build_doc(
+            0, "6.6.77-android15-8",
+            {{"backend.cve_2026_145930",
+              {{"trigger_timeout_ms", 1500},
+               {"helper_timeout_ms", 2000}}},
+             {"route.select_stack", {{"waiter_shift", 7}}}},
+            binary_profile::kFrontendUmhForward,
+            binary_profile::kBackendCve2026145930);
+        binary_profile::component_ids ids{};
+        parsed = {};
+        assert(binary_profile::parse(std::string_view(doc.data(), doc.size()), &parsed,
+                                     release, sizeof(release), &ids) == 0);
+        assert(strcmp(release, "6.6.77-android15-8") == 0);
+        assert(strcmp(parsed.uname_r, "6.6.77-android15-8") == 0);
+        assert(parsed.route == lsprivilege::profile::kRouteAuto);
+        assert(!parsed.geometry.pselect_waiter_shift.has_value());
+        assert(parsed.dirtywrap.trigger_timeout_ms == 1500);
+        assert(parsed.dirtywrap.helper_timeout_ms == 2000);
+        assert(ids.frontend == binary_profile::kFrontendUmhForward);
+        assert(ids.backend == binary_profile::kBackendCve2026145930);
+        assert(ids.middleware == 0);
+
+        /* Missing fields stay zero; unknown keys are ignored;
+         * provided zeros are preserved as zero. */
+        std::string empty_doc = build_doc(0, "dw-missing", {},
+                                          binary_profile::kFrontendUmhForward,
+                                          binary_profile::kBackendCve2026145930);
+        parsed = {};
+        assert(parse_doc(empty_doc, &parsed, release, sizeof(release)) == 0);
+        assert(parsed.route == lsprivilege::profile::kRouteAuto);
+        assert(parsed.dirtywrap.trigger_timeout_ms == 0);
+        assert(parsed.dirtywrap.helper_timeout_ms == 0);
+
+        std::string mixed_doc = build_doc(
+            0, "dw-mixed",
+            {{"backend.cve_2026_145930",
+              {{"not_a_field", 99},
+               {"trigger_timeout_ms", 0},
+               {"helper_timeout_ms", 123}}}},
+            binary_profile::kFrontendUmhForward,
+            binary_profile::kBackendCve2026145930);
+        assert(parse_doc(mixed_doc, &parsed, release, sizeof(release)) == 0);
+        assert(parsed.dirtywrap.trigger_timeout_ms == 0);
+        assert(parsed.dirtywrap.helper_timeout_ms == 123);
+
+        /* Provided zeros in every field parse as zero. */
+        std::string zero_doc = build_doc(
+            0, "dw-zero",
+            {{"backend.cve_2026_145930",
+              {{"trigger_timeout_ms", 0},
+               {"helper_timeout_ms", 0}}}},
+            binary_profile::kFrontendUmhForward,
+            binary_profile::kBackendCve2026145930);
+        parsed = {};
+        assert(parse_doc(zero_doc, &parsed, release, sizeof(release)) == 0);
+        assert(parsed.dirtywrap.trigger_timeout_ms == 0 &&
+               parsed.dirtywrap.helper_timeout_ms == 0);
+
+        /* DirtyWrap rejects any real route; the reserved backend keeps the
+         * old route requirement; 43499+Auto is rejected (covered above). */
+        for (int route : {1, 2, 3, 4, 99}) {
+            const std::string bad = build_doc(
+                static_cast<uint8_t>(route), "dw-bad", {},
+                binary_profile::kFrontendUmhForward,
+                binary_profile::kBackendCve2026145930);
+            assert(parse_doc(bad, &parsed, release, sizeof(release)) == -1);
+        }
+        for (int route : {0, 4, 99}) {
+            const std::string bad = build_doc(
+                static_cast<uint8_t>(route), "reserved-bad", {},
+                binary_profile::kFrontendRootChild,
+                binary_profile::kBackendCve20264560);
+            assert(parse_doc(bad, &parsed, release, sizeof(release)) == -1);
+        }
+        binary_profile::component_ids reserved_ids{};
+        const std::string reserved = build_doc(
+            lsprivilege::profile::kRouteSelectStack, "reserved",
+            {{"route.select_stack", {{"waiter_shift", 3}}}},
+            binary_profile::kFrontendRootChild,
+            binary_profile::kBackendCve20264560);
+        parsed = {};
+        assert(binary_profile::parse(std::string_view(reserved.data(), reserved.size()),
+                                     &parsed, release, sizeof(release),
+                                     &reserved_ids) == 0);
+        assert(parsed.geometry.pselect_waiter_shift.value_or(0) == 3);
+        assert(reserved_ids.backend == binary_profile::kBackendCve20264560);
+        assert(parsed.dirtywrap.trigger_timeout_ms == 0);
+        assert(parsed.dirtywrap.helper_timeout_ms == 0);
+
+        /* Old cve_2026_43499 documents are unchanged: serialization neither
+         * emits the backend section nor changes when DirtyWrap fields are set,
+         * and a foreign backend section is ignored on parse. */
+        profile::kernel_offsets old_values = {};
+        old_values.uname_r = "old-doc";
+        old_values.route = lsprivilege::profile::kRouteSelectStack;
+        old_values.execution.select_timeout_us = 4242;
+        char old_buffer[8192];
+        const int32_t old_size =
+            binary_profile::serialize(&old_values, old_buffer, sizeof(old_buffer));
+        assert(old_size > 0);
+        assert(std::string_view(old_buffer, static_cast<size_t>(old_size))
+                   .find("backend.cve_2026_145930") == std::string_view::npos);
+        profile::kernel_offsets with_dirtywrap = old_values;
+        with_dirtywrap.dirtywrap = profile::DirtyWrapSettings{
+            .trigger_timeout_ms = 1500, .helper_timeout_ms = 2000};
+        char dw_buffer[8192];
+        const int32_t dw_size =
+            binary_profile::serialize(&with_dirtywrap, dw_buffer, sizeof(dw_buffer));
+        assert(dw_size == old_size);
+        assert(memcmp(old_buffer, dw_buffer, static_cast<size_t>(old_size)) == 0);
+        parsed = {};
+        assert(binary_profile::parse(std::string_view(old_buffer,
+                                                      static_cast<size_t>(old_size)),
+                                     &parsed, release, sizeof(release)) == 0);
+        assert(parsed.execution.select_timeout_us == 4242);
+        assert(parsed.dirtywrap.trigger_timeout_ms == 0);
+        assert(parsed.dirtywrap.helper_timeout_ms == 0);
+
+        const std::string foreign = build_doc(
+            lsprivilege::profile::kRouteSelectStack, "foreign",
+            {{"route.select_stack", {{"timeout_us", 99}}},
+             {"backend.cve_2026_145930",
+              {{"trigger_timeout_ms", 7},
+               {"helper_timeout_ms", 8}}}});
+        parsed = {};
+        assert(parse_doc(foreign, &parsed, release, sizeof(release)) == 0);
+        assert(parsed.execution.select_timeout_us == 99);
+        assert(parsed.dirtywrap.trigger_timeout_ms == 0);
+        assert(parsed.dirtywrap.helper_timeout_ms == 0);
+
+        /* Native serialize still hardcodes the cve_2026_43499 header, so a
+         * routeless DirtyWrap profile is still rejected. */
+        profile::kernel_offsets auto_values = old_values;
+        auto_values.route = lsprivilege::profile::kRouteAuto;
+        auto_values.dirtywrap.trigger_timeout_ms = 1500;
+        assert(binary_profile::serialize(&auto_values, old_buffer, sizeof(old_buffer)) ==
+               -1);
+    }
+
     /* ---- Header bytes: magic, version 2, middleware id, release. ---- */
     {
         char buffer[8192];

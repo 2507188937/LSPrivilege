@@ -1,6 +1,13 @@
-#include "common.h"
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #include "session/runtime_config.h"
 #include "session/runtime_paths.h"
+#include "support/logging.h"
+
+#include <cstdlib>
+#include <sched.h>
 
 using namespace lsprivilege;
 

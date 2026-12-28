@@ -3,13 +3,40 @@
 #include <sys/mman.h>
 
 #if defined(__ANDROID__)
-#include "common.h"
-#include "route/route_lifecycle.hpp"
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 
+#include "kernel/constants.hpp"
+#include "memory/payload_builder.h"
+#include "profile/accessors.hpp"
+#include "race/pi_race.h"
+#include "race/thread_ops.hpp"
+#include "route/route_lifecycle.hpp"
+#include "session/exploit_session.hpp"
+#include "session/runtime_config.h"
+#include "support/bytes.hpp"
+#include "support/logging.h"
+#include "support/native_resource.hpp"
+#include "support/time.h"
+
+#include <cerrno>
+#include <cstring>
+#include <ctime>
+#include <fcntl.h>
 #include <linux/falloc.h>
+#include <linux/futex.h>
+#include <linux/memfd.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sched.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 using namespace lsprivilege;
@@ -158,7 +185,7 @@ namespace lsprivilege::route {
     /* Repeatedly fill and punch the context-owned zerocopy backing memfd. Input:
  * tcp_zerocopy::TcpZerocopyRoute; output: context-owned phase/error flags. */
     static void *tcp_punch_thread(void *arg) {
-        support::disable_rseq_for_thread();
+        race::disable_rseq_for_thread();
         auto *context = static_cast<tcp_zerocopy::TcpZerocopyRoute *>(arg);
         while (!context->punch_go.load() &&
                !context->punch_stop.load()) {

@@ -250,6 +250,7 @@ data class NativeProfileDocument(
         private const val FrontendUmhForward: UShort = 2u
         private const val BackendCve202643499: UShort = 1u
         private const val BackendCve20264560: UShort = 2u
+        private const val BackendCve2026145930: UShort = 3u
         private const val HeaderSize = 16
         private const val Reserved: UShort = 0u
 
@@ -312,12 +313,15 @@ data class NativeProfileDocument(
             val frontend = buffer.short.toUShort()
             val backend = buffer.short.toUShort()
             val middleware = buffer.short.toUShort()
-            /* Unknown ids are rejected here; known-but-unavailable ids (UMH,
-             * cve_2026_64560) decode and are rejected by the orchestrator. */
+            /* Unknown ids are rejected here; the reserved cve_2026_64560 id
+             * decodes and is gated by the catalog/orchestrator. 43499 requires
+             * a real route, while DirtyWrap requires middleware 0 (no PI
+             * middleware). */
             if (FrontendKind.fromWire(frontend.toInt()) == null) return null
             if (BackendKind.fromWire(backend.toInt()) == null) return null
             val kind = RouteKind.fromWire(middleware.toUInt())
             if (backend == BackendCve202643499 && kind == null) return null
+            if (backend == BackendCve2026145930 && middleware.toUInt() != 0u) return null
             val releaseLength = buffer.short.toInt() and 0xffff
             buffer.short // reserved
             if (buffer.remaining() < releaseLength + 2) return null
@@ -372,6 +376,7 @@ data class NativeProfileDocument(
             return base.copy(
                 frontendKind = descriptor.frontend.wire.toUShort(),
                 backendKind = descriptor.backend.wire.toUShort(),
+                recommendShizuku = if (descriptor.recommendShizuku) 1u else base.recommendShizuku,
                 extraSections = spec.extraWireSections(resolvedProfile),
             )
         }
@@ -642,7 +647,13 @@ data class NativeProfileDocument(
                     }
 
                     else -> if (section.startsWith("backend.")) {
-                        extraBySection.getOrPut(section) { mutableListOf() }.add(key to raw)
+                        val accepted = backendKind != BackendCve2026145930 ||
+                            (section == DirtyWrapBackendSection &&
+                                key in DirtyWrapWireKeys)
+                        if (accepted) {
+                            extraBySection.getOrPut(section) { mutableListOf() }
+                                .add(key to raw)
+                        }
                     }
                 }
             }
@@ -673,6 +684,9 @@ data class NativeProfileDocument(
 }
 
 private data class Section(val name: String, val entries: List<Pair<String, ULong>>)
+
+private const val DirtyWrapBackendSection = "backend.cve_2026_145930"
+private val DirtyWrapWireKeys = setOf("trigger_timeout_ms", "helper_timeout_ms")
 
 private fun routeSectionName(route: UInt): String = when (RouteKind.fromWire(route)) {
     RouteKind.TCP_ZEROCOPY -> "route.tcp_zerocopy"

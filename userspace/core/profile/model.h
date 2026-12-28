@@ -128,6 +128,14 @@ namespace lsprivilege::profile {
         std::optional<uint32_t> mcast_lock_offset;
     };
 
+    /* DirtyWrap backend settings carried by the `backend.cve_2026_145930`
+     * section. Zero is the default/unset value; validation happens in the
+     * backend procedure. */
+    struct DirtyWrapSettings {
+        uint32_t trigger_timeout_ms = 0;
+        uint32_t helper_timeout_ms = 0;
+    };
+
     /* Native transport representation of one Kotlin-resolved profile. */
     struct kernel_offsets {
         const char *uname_r;
@@ -139,6 +147,8 @@ namespace lsprivilege::profile {
         KernelMisc misc;
         RouteGeometry geometry;
         struct execution_settings execution;
+        /* Appended after execution; never reorder existing fields. */
+        struct DirtyWrapSettings dirtywrap = {};
 
         /* Typed view of the wire route field so callers need no cast. */
         [[nodiscard]] RouteKind route_kind() const noexcept {
@@ -223,6 +233,10 @@ namespace lsprivilege::profile {
 
         [[nodiscard]] const struct execution_settings *execution() const noexcept {
             return loaded_ ? &values_.execution : nullptr;
+        }
+
+        [[nodiscard]] const struct DirtyWrapSettings *dirtywrap() const noexcept {
+            return loaded_ ? &values_.dirtywrap : nullptr;
         }
 
         /* Typed execution-config getters. Every execution field is an unsigned

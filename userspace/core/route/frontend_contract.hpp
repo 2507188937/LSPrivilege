@@ -15,14 +15,14 @@ namespace lsprivilege::session {
 }
 
 namespace lsprivilege::runtime::frontend {
-    /* Batch 4 DECLARATION-ONLY scaffolding. These structs name the known
-     * frontend ids and their failure reason; they are NOT wired into selection
-     * and expose no provider operation or execution path. Availability is owned
-     * by component_catalog::frontend_available(), and the static_asserts below
+    /* Frontend ids and their failure reason. Availability is owned by
+     * component_catalog::frontend_available(), and the static_asserts below
      * fail to compile if this declaration ever drifts from it.
      *
      * The root_child frontend is realized by session/root_child_frontend.*
-     * (handoff step) with the victim/handoff code below.
+     * (handoff step) with the victim/handoff code below; the umh_forward
+     * frontend is realized by session/umh_forward_frontend.cpp on top of the
+     * shared platform MarkerGate (DirtyWrap supplies the protocol spec).
      *
      * Responsibility split (do not merge):
      *   - child lifecycle boundary: session/victim_context.* + victim_process.*
@@ -38,13 +38,12 @@ namespace lsprivilege::runtime::frontend {
 
     struct UmhForwardFrontend final {
         static constexpr FrontendKind kind = FrontendKind::UmhForward;
-        static constexpr std::string_view unavailable_reason =
-            "umh_forward frontend is not implemented";
+        static constexpr std::string_view unavailable_reason = "";
     };
 
     /* Declarations must match the catalog authority. */
     static_assert(frontend_available(RootChildFrontend::kind));
-    static_assert(!frontend_available(UmhForwardFrontend::kind));
+    static_assert(frontend_available(UmhForwardFrontend::kind));
 } // namespace lsprivilege::runtime::frontend
 
 namespace lsprivilege::runtime {

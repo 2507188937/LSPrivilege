@@ -3,6 +3,8 @@ package org.lsposed.lsprivilege.shizuku
 import android.content.Context
 import android.os.Process
 import androidx.annotation.Keep
+import org.lsposed.lsprivilege.data.DirtyWrapArtifactException
+import org.lsposed.lsprivilege.data.DirtyWrapArtifactStager
 import org.lsposed.lsprivilege.data.ManagerScanner
 import org.lsposed.lsprivilege.data.NativeProfileDocument
 import java.io.File
@@ -13,10 +15,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LSPrivilegeUserService(private val context: Context) : ILSPrivilegeUserService.Stub() {
     private val running = AtomicBoolean(false)
 
-    private companion object {
+    internal companion object {
         const val StatusMarker = "\u001ePRIV_STATUS"
         const val StatusAck = "\u001ePRIV_STATUS_ACK\n"
         const val StatusDisabled = "\u001ePRIV_STATUS_DISABLED"
+        const val CleanSkipExitCode = 6
+
+        fun failureExitCode(error: Throwable): Int =
+            if (error is DirtyWrapArtifactException) CleanSkipExitCode else 1
     }
 
     override fun runExploit(
@@ -72,6 +78,9 @@ class LSPrivilegeUserService(private val context: Context) : ILSPrivilegeUserSer
                 }
                 callback.onLog("<s> Shizuku ready: uid=${Process.myUid()} Seccomp=0")
                 callback.onLog("<s> kernel: $release")
+                if (DirtyWrapArtifactStager(context).stageIfNeeded(workDir, profileBlob)) {
+                    callback.onLog("<k> DirtyWrap artifacts staged in ${workDir.absolutePath}")
+                }
                 // Same resolution as the direct path: chosen manager first,
                 // then the built-ins. Native gets the path via LSPRIVILEGE_KSUD.
                 val ksudPath = ManagerScanner.resolveDaemonBinary(context.packageManager, managerPackage)
@@ -156,7 +165,7 @@ class LSPrivilegeUserService(private val context: Context) : ILSPrivilegeUserSer
                     }
             }.getOrElse { error ->
                 runCatching { callback.onLog("<s> error: ${error.message}") }
-                1
+                failureExitCode(error)
             }
             running.set(false)
             runCatching { callback.onComplete(exitCode) }

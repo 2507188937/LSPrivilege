@@ -3,11 +3,14 @@
  * accepted); no JSON or legacy rules reach this unit. */
 #include "profile/entry.h"
 
+#include "platform/io.hpp"
 #include "profile/binary.h"
 #include "support/native_resource.hpp"
 
 #include <cerrno>
+#include <cstddef>
 #include <fcntl.h>
+#include <span>
 #include <unistd.h>
 
 #include <string>
@@ -41,22 +44,11 @@ namespace lsprivilege::profile_entry {
         }
 
         int32_t read_exact(int32_t fd, void *buf, size_t len) {
-            auto *bytes = static_cast<unsigned char *>(buf);
-            size_t used = 0;
-            while (used < len) {
-                const ssize_t count = read(fd, bytes + used, len - used);
-                if (count > 0) {
-                    used += static_cast<size_t>(count);
-                    continue;
-                }
-                if (count == 0) {
-                    errno = EIO;
-                    return -1;
-                }
-                if (errno == EINTR) continue;
-                return -1;
-            }
-            return 0;
+            const auto result = platform::read_exact(
+                    fd, std::span<std::byte>(static_cast<std::byte *>(buf), len));
+            if (result.has_value()) return 0;
+            errno = result.error().code.value();
+            return -1;
         }
 
         int32_t decode(const std::string &document, profile::kernel_offsets *out,

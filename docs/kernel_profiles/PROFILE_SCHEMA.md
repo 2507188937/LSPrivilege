@@ -402,15 +402,32 @@ from fixed `release` strings and kernel-internal struct layouts:
 - **Identity & pipeline**: keyed by `id` (plus display `title`), declaring
   `pipeline { frontend, backend, route, fallback }`.
 - **Declarative matching (`match`)**: matches unprivileged device facts without
-  hardcoding `release` (`uname_exact`, `kernel_min`/`kernel_max`, `kmi`,
-  `sdk_min`/`sdk_max`, `security_patch_max`, `exclude_brands`, or `any = true`).
+  hardcoding `release`. `kernels = [{ kmi, min, max }]` declares per-KMI
+  kernel-version ranges: `min` and `max` are optional inclusive bounds (omitted
+  means unbounded), multiple entries for the same KMI are OR-ed, and populated
+  match fields are AND-ed. Other fields are `uname_exact`, `sdk_min`/`sdk_max`,
+  `security_patch_max`, `exclude_brands`, or `any = true`. An unknown or
+  unparseable device KMI/version rejects when `kernels` is declared; a blank
+  device security patch remains non-rejecting.
 - **Strategy metadata (`strategy`)**: `tier` (`exact_verified` / `generic` /
   `experimental`), `priority`, `auto_probe`, `stop_chain_on_dirty`, and
-  `recommend_shizuku`.
+  `recommend_shizuku`. For the unpinned queue, `auto_probe = true` is the only
+  execution opt-in (regardless of tier); `auto_probe = false` stays out unless
+  pinned, and a pinned runnable strategy always runs alone.
 - **Backend-private `config`**: holds backend-specific options without
   requiring `task_struct`, `cred`, or `offset` blocks. Non-`cve_2026_43499`
   backends serialize numeric/boolean `config` entries into a `backend.<name>`
   PRIV1 v2 section.
+- **Prerequisites (`requires`)**: optional top-level list of requirement tokens
+  (`requires = [ "ktls_enabled" ]`); malformed lists or unknown tokens fail
+  validation. The app probes the host environment once at startup (kTLS probe:
+  `socket(AF_INET, SOCK_STREAM, 0)` then
+  `setsockopt(fd, IPPROTO_TCP, TCP_ULP, "tls", sizeof("tls"))`; success or
+  `ENOTCONN` means kTLS is enabled, while `ENOENT`/`ENOPROTOOPT` mean it is
+  not), caches the result, and rejects strategies with unmet prerequisites at
+  matching time so they are not advertised or queued as runnable. The native
+  exploit run does not probe the environment again. DirtyWrap
+  (`cve_2026_145930`) requires `ktls_enabled`.
 - **Index registration**: `index.conf` accepts an optional `strategies` array
   alongside exact `profiles`. Existing `schema_version = 1` files are
   normalized into the same internal model at read time with no file changes.

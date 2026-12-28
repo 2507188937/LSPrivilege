@@ -55,6 +55,9 @@ namespace lsprivilege::host {
         /* Handoff probe result. */
         bool handoff_ready = true;
 
+        /* KernelSU/APatch already owns root (drives the root preflight). */
+        bool root_owned = false;
+
         /* Recorded call order for assertions. */
         std::vector<std::string> calls{};
 

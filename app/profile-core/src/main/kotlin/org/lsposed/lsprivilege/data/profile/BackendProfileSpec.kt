@@ -1,5 +1,6 @@
 package org.lsposed.lsprivilege.data.profile
 
+import org.lsposed.lsprivilege.data.asValueList
 import org.lsposed.lsprivilege.data.asValueMap
 import org.lsposed.lsprivilege.data.component.BackendKind
 import org.lsposed.lsprivilege.data.component.FrontendKind
@@ -75,6 +76,7 @@ object BackendRegistry {
         "schema_version", "id", "title", "release", "kernel_major",
         "frontend", "backend", "pipeline", "match", "strategy",
         "recommend_shizuku", "route", "fallback", "config", "execution",
+        "requires",
     )
 
     val CommonHandoffExecutionPaths: List<String> = listOf(
@@ -88,6 +90,7 @@ object BackendRegistry {
     fun specFor(kind: BackendKind): BackendProfileSpec = when (kind) {
         BackendKind.Cve2026_43499 -> Cve2026_43499Spec
         BackendKind.Cve2026_64560 -> GenericPlaceholderBackendSpec(BackendKind.Cve2026_64560)
+        BackendKind.Cve2026_145930 -> DirtyWrapSpec
     }
 
     fun allSpecs(): List<BackendProfileSpec> = BackendKind.entries.map(::specFor)
@@ -145,6 +148,183 @@ object Cve2026_43499Spec : BackendProfileSpec {
 }
 
 /**
+ * Backend-owned DirtyWrap KMI module catalog. Supported GKI KMIs map to
+ * `dirtywrap-<kmi>.ko`; shared by profile validation and App artifact staging.
+ */
+object DirtyWrapModuleCatalog {
+    val kmis: List<String> = listOf(
+        "android12-5.10",
+        "android13-5.10",
+        "android13-5.15",
+        "android14-5.15",
+        "android14-6.1",
+        "android15-6.6",
+        "android16-6.12",
+        "android17-6.18",
+    )
+
+    fun filenameFor(kmi: String): String? =
+        if (kmi in kmis) "dirtywrap-$kmi.ko" else null
+
+    fun isSupported(kmi: String): Boolean = kmi in kmis
+}
+
+/**
+ * DirtyWrap backend (`cve_2026_145930`): no PI middleware, so no route or
+ * fallback, and its config carries only the two typed timeout settings.
+ */
+object DirtyWrapSpec : BackendProfileSpec {
+    private val ConfigKeys: List<String> = listOf(
+        "trigger_timeout_ms", "helper_timeout_ms",
+    )
+    private const val MinTimeoutMs = 1L
+    private const val MaxTimeoutMs = 600000L
+
+    override val kind: BackendKind = BackendKind.Cve2026_145930
+    override val defaultFrontend: FrontendKind = FrontendKind.UmhForward
+    override val allowedFrontends: Set<FrontendKind> = setOf(FrontendKind.UmhForward)
+    override val allowedRoutes: List<RouteKind> = emptyList()
+    override val capabilities: BackendCapabilities = BackendCapabilities(
+        needsCpuPair = false,
+        supportsFallbackRoute = false,
+        supportsOfflineImageExtract = false,
+        supportsLegacyV1Import = false,
+        supportsAutoProbe = false,
+    )
+    override val runSteps: List<String> = listOf(
+        "preflight", "patch_helper", "patch_module", "patch_hook", "trigger", "disarm", "handoff",
+    )
+
+    override val allowedTopLevelKeys: Set<String> = BackendRegistry.CommonV2TopLevelKeys
+
+    override val generalExecutionPaths: List<String> = BackendRegistry.CommonHandoffExecutionPaths
+
+    override fun validate(
+        profile: Map<String, Any?>,
+        route: String?,
+        fallbackTo: String?,
+    ): List<ConfigError> {
+        val errors = mutableListOf<ConfigError>()
+        for (key in profile.keys) {
+            if (key !in allowedTopLevelKeys) {
+                errors += ConfigError(key, "unknown top-level key")
+            }
+        }
+        val version = SchemaNormalizer.schemaVersionOf(profile)
+        if (!SchemaNormalizer.isSupportedVersion(version)) {
+            errors += ConfigError("schema_version", "unsupported schema_version $version")
+        }
+        val id = (profile["id"] as? String) ?: (profile["release"] as? String)
+        if (id.isNullOrBlank()) {
+            errors += ConfigError("id", "missing strategy id")
+        }
+
+        val pipeline = profile["pipeline"] as? Map<*, *>
+        val pipelineFrontend = pipeline?.get("frontend")
+        if (pipelineFrontend != null &&
+            (pipelineFrontend !is String ||
+                FrontendKind.fromToken(pipelineFrontend) != FrontendKind.UmhForward)
+        ) {
+            errors += ConfigError(
+                "pipeline.frontend",
+                "${kind.token} requires frontend ${FrontendKind.UmhForward.token}",
+            )
+        }
+        val frontend = profile["frontend"]
+        if (frontend != null &&
+            (frontend !is String || FrontendKind.fromToken(frontend) != FrontendKind.UmhForward)
+        ) {
+            errors += ConfigError(
+                "frontend",
+                "${kind.token} requires frontend ${FrontendKind.UmhForward.token}",
+            )
+        }
+
+        if (route != null || profile["route"] != null || pipeline?.get("route") != null) {
+            errors += ConfigError("route", "${kind.token} does not support routes")
+        }
+        if ((fallbackTo != null && fallbackTo != "none") ||
+            declaresFallback(profile["fallback"]) ||
+            declaresFallback(pipeline?.get("fallback"))
+        ) {
+            errors += ConfigError("fallback.to", "${kind.token} does not support fallback routes")
+        }
+
+        when (val config = profile["config"]) {
+            null -> errors += ConfigError("config", "missing config object")
+            !is Map<*, *> -> errors += ConfigError("config", "config must be an object")
+            else -> validateConfig(config, errors)
+        }
+        errors += ProfileResolver.validateRequires(profile)
+        val declaredRequirements = profile["requires"].asValueList().orEmpty()
+            .mapNotNull { StrategyRequirement.fromToken(it as? String) }
+            .toSet()
+        if (StrategyRequirement.KTLS_ENABLED !in declaredRequirements) {
+            errors += ConfigError(
+                "requires",
+                "${kind.token} requires ${StrategyRequirement.KTLS_ENABLED.token}",
+            )
+        }
+        return errors
+    }
+
+    private fun validateConfig(config: Map<*, *>, errors: MutableList<ConfigError>) {
+        for (key in config.keys) {
+            if (key !is String || key !in ConfigKeys) {
+                errors += ConfigError("config.$key", "unknown key")
+            }
+        }
+        for (key in ConfigKeys) {
+            if (!config.containsKey(key)) {
+                errors += ConfigError("config.$key", "missing")
+                continue
+            }
+            val value = integralValue(config[key])
+            if (value == null) {
+                errors += ConfigError("config.$key", "must be an integer")
+                continue
+            }
+            if (value < MinTimeoutMs) {
+                errors += ConfigError("config.$key", "timeout must be between $MinTimeoutMs and $MaxTimeoutMs")
+            } else if (value > MaxTimeoutMs) {
+                errors += ConfigError("config.$key", "timeout must be between $MinTimeoutMs and $MaxTimeoutMs")
+            }
+        }
+    }
+
+    override fun extraWireSections(profile: Map<String, Any?>): List<WireSection> {
+        val config = profile["config"] as? Map<*, *> ?: return emptyList()
+        val entries = ArrayList<Pair<String, ULong>>(ConfigKeys.size)
+        for (key in ConfigKeys) {
+            val value = integralValue(config[key]) ?: return emptyList()
+            if (value < 0L) return emptyList()
+            entries += key to value.toULong()
+        }
+        return listOf(WireSection("backend.${kind.token}", entries))
+    }
+
+    private fun integralValue(value: Any?): Long? = when (value) {
+        is Byte -> value.toLong()
+        is Short -> value.toLong()
+        is Int -> value.toLong()
+        is Long -> value
+        else -> null
+    }
+
+    private fun declaresFallback(node: Any?): Boolean = when (node) {
+        null -> false
+        is String -> node != "none"
+        is Map<*, *> -> {
+            val to = node["to"]
+            node.containsKey("route") ||
+                (to != null && to != "none") ||
+                node.keys.any { it != "to" }
+        }
+        else -> true
+    }
+}
+
+/**
  * Lightweight spec for non-43499 / generic strategy backends that do not
  * depend on `task_struct` / `cred` / `offset` kernel geometry.
  */
@@ -192,6 +372,7 @@ class GenericPlaceholderBackendSpec(
         if (fallbackTo != null && fallbackTo != "none" && !capabilities.supportsFallbackRoute) {
             errors += ConfigError("fallback.to", "${kind.token} does not support fallback routes")
         }
+        errors += ProfileResolver.validateRequires(profile)
         return errors
     }
 

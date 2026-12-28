@@ -19,13 +19,18 @@ class ComponentKindTest {
     fun `backend ids match the native wire values`() {
         assertEquals(1, BackendKind.Cve2026_43499.wire)
         assertEquals(2, BackendKind.Cve2026_64560.wire)
+        assertEquals(3, BackendKind.Cve2026_145930.wire)
+        assertEquals("cve_2026_43499", BackendKind.Cve2026_43499.token)
+        assertEquals("cve_2026_64560", BackendKind.Cve2026_64560.token)
+        assertEquals("cve_2026_145930", BackendKind.Cve2026_145930.token)
     }
 
     @Test
     fun `only implemented components are available`() {
         assertTrue(ComponentAvailability.frontendAvailable(FrontendKind.RootChild))
-        assertFalse(ComponentAvailability.frontendAvailable(FrontendKind.UmhForward))
+        assertTrue(ComponentAvailability.frontendAvailable(FrontendKind.UmhForward))
         assertTrue(ComponentAvailability.backendAvailable(BackendKind.Cve2026_43499))
+        assertTrue(ComponentAvailability.backendAvailable(BackendKind.Cve2026_145930))
         assertFalse(ComponentAvailability.backendAvailable(BackendKind.Cve2026_64560))
     }
 }

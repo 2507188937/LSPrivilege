@@ -129,14 +129,48 @@ namespace lsprivilege::route::select_stack {
 } // namespace lsprivilege::route::select_stack
 
 #if defined(__ANDROID__)
-#include "common.h"
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include "kernel/constants.hpp"
+#include "memory/payload_builder.h"
+#include "profile/accessors.hpp"
+#include "race/pi_race.h"
+#include "session/runtime_config.h"
+#include "support/logging.h"
+#include "support/native_resource.hpp"
+#include "support/time.h"
 
 #include <array>
+#include <atomic>
+#include <cerrno>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <ctime>
+#include <fcntl.h>
 #include <iterator>
+#include <linux/futex.h>
+#include <linux/memfd.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/timerfd.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "kernel/target.h"
 #include "session/exploit_session.hpp"
@@ -147,6 +181,7 @@ namespace lsprivilege::route::select_stack {
 #pragma clang diagnostic ignored "-Wvla-cxx-extension"
 #endif
 
+#include "memory/kernel_page_preparer.hpp"
 #include "route/route_lifecycle.hpp"
 #include "route/select_stack_route.h"
 #include "route/tcp_zerocopy_route.h"
@@ -425,7 +460,7 @@ namespace lsprivilege::route::select_stack {
 
         for (int32_t attempt = 1; attempt <= attempts; attempt++) {
             if (attempt > 1) {
-                const uintptr_t rebuilt = support::prepare_good_kernel_page(*request);
+                const uintptr_t rebuilt = memory::prepare_good_kernel_page(*request);
                 if (!rebuilt || !(session::g_exploit_session.heap.current.fake_lock) ||
                     !(session::g_exploit_session.heap.current.fake_fops)) {
                     pr_warning("pselect retry page prepare failed attempt=%d\n", attempt);

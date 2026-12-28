@@ -7,10 +7,15 @@
 #include "session/victim_process.hpp"
 
 #include "attack/ops.hpp"
+#include "session/runtime_config.h"
 #include "support/native_resource.hpp"
 
 #include <array>
 #include <poll.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 
 namespace lsprivilege::session::victim {
     /* Bounded verify read: a zombified child (vivo vr.ko tagB) leaves the

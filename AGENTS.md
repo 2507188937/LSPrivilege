@@ -12,7 +12,7 @@ LSPrivilege: Android temporary kernel privilege-escalation tool. Uses a PI-futex
 | `tools/` | Rust offset extractor (`tools/extract_rs/`), `cmp_disasm.py`, firmware/MTK helpers. |
 
 ```sh
-python3 build.py native             # NDK build -> build/native/lsprivilege + stripped jniLibs
+python3 build.py userspace          # NDK build -> build/native/lsprivilege + stripped jniLibs
 python3 build.py extract            # Host Rust extractor (use --android for arm64)
 python3 build.py apk                # Debug APK (use --release for release)
 python3 build.py profiles           # Export PRIV1 .bin files -> build/kernel-profiles/

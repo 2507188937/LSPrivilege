@@ -2,19 +2,38 @@
 
 [English](README.md)
 
-LSPrivilege 是一款面向 Android 的模块化内核临时提权工具，用于在支持的内核上获取临时 root 并加载 KernelSU、APatch 等 root 管理器。项目设计为支持多个漏洞利用后端而非仅针对单一漏洞（当前已内置 CVE-2026-43499，后续将接入更多后端）。
+LSPrivilege 是一款面向 Android 的模块化内核临时提权工具，用于在支持的内核上获取临时 root 并加载 KernelSU、APatch 等 root 管理器。项目支持多个漏洞利用后端，当前已内置 CVE-2026-43499 以及洁净室实现的 CVE-2026-145930/DirtyWrap 后端。
+
+## Issue 维护规则
+
+- **不接受单纯的设备适配请求**，包括添加机型、内核或 profile、询问适配时间，以及要求支持已修复当前利用所依赖漏洞的内核。此类请求可按「不计划处理」关闭。
+- 设备运行故障仅限于支持范围内的内核。请先解析设备的 OTA 完整包并测试生成的 profile；只有在解析未提示漏洞已修复，且使用该 profile 提权仍失败时，才另开 issue。请附上设备型号、系统/构建版本、完整 `uname -r` 输出、解析结果和相关失败日志。如果生成的 profile 可以正常使用，欢迎提交 pull request 添加该 profile。
+- 提交前请搜索[已有 issue（含已关闭）](https://github.com/LSPosed/LSPrivilege/issues?q=is%3Aissue)。同一问题请在原帖补充。仅机型或版本相同不足以判重。
+- 空帖或无关内容可按无效关闭。没有待处理事项的成功反馈可按已完成关闭。
+- 标记为 `need more info` 的 issue，自明确要求补充信息起满 14 天仍无实质回复，可按「不计划处理」关闭。
+
+## 后端
+
+| 后端 | 匹配方式 | 说明 |
+|---|---|---|
+| CVE-2026-43499 | 精确匹配 `uname -r` 的 offset profile | PI-futex 竞态路线；已验证内核见[支持设备列表](docs/kernel_profiles/SUPPORTED_DEVICES_ZH.md)。 |
+| CVE-2026-145930 / DirtyWrap | 单个实验性 `dirtywrap-default` V2 策略，按 KMI 的 `SUBLEVEL` 范围匹配 | 洁净室实现，自动按 KMI 选择 DDK 模块。范围匹配仅是探测候选，不代表设备受支持。 |
+
+[支持设备列表](docs/kernel_profiles/SUPPORTED_DEVICES_ZH.md)仅涵盖 CVE-2026-43499；CVE-2026-43499 要求 `uname -r` 精确匹配。
+
+DirtyWrap 为实验性后端，尚未经过冷设备验证。KMI/`SUBLEVEL` 范围匹配只将该策略列为探测候选：干净的前置拒绝或干净失败会继续尝试下一个候选，脏状态或未知失败会中止探测链。发生脏状态失败后，在设备重启前会阻止再次运行。
+
+DirtyWrap 前提条件：aarch64；存在漏洞且未修复的 kTLS，`CONFIG_TLS` 可用（`tls` 为模块时已加载）；`CONFIG_KPROBES`；`CONFIG_SECURITY_SELINUX_DEVELOP`；可加载的临时模块（未强制模块签名，`CONFIG_RANDSTRUCT_NONE`）；满足所需的 `crash_dump` 与 `init -> vendor_modprobe` SELinux 策略；系统日志缓冲区已启用。
 
 ## 使用
 
 1. 从 [KernelSU](https://github.com/tiann/KernelSU)、[SukiSU Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra)、[BakaSU/ReSukiSU](https://github.com/Baka-SU/BakaSU)、[KowSU](https://github.com/KOWX712/KernelSU) 或 [APatch](https://github.com/bmax121/APatch) 下载并安装管理器 APK。
 2. 安装 LSPrivilege APK 并打开。
-3. 确认内核受支持后，点击 **执行**。
-
-内核必须精确匹配 `uname -r`。请在[支持设备列表](docs/kernel_profiles/SUPPORTED_DEVICES_ZH.md)中核对内核版本。
+3. 确认内核满足[后端要求](#后端)后，点击 **执行**。
 
 如果启用了 Shizuku，请先通过 ADB 启动，再运行 LSPrivilege。点击 LSPrivilege 的状态卡授权。
 
-任何自带 `libksud.so` 或 `libapd.so` 的 root 管理器都可提供 `ksud`/`apd` 用于加载模块。内置列表（KernelSU、SukiSU Ultra、ReSukiSU、BakaSU、KowSU、APatch）会自动检测；其他管理器可在 **设置 → 根管理器** 中手动选择。缺 `ksud`/`apd` 时 W1/W2 仍可拿到 uid 0，但不会加载模块。
+任何自带 `libksud.so` 或 `libapd.so` 的 root 管理器都可提供 `ksud`/`apd` 用于加载模块。内置列表（KernelSU、SukiSU Ultra、ReSukiSU、BakaSU、KowSU、APatch）会自动检测；其他管理器可在 **设置 → 根管理器** 中手动选择。缺少 `ksud`/`apd` 时，提权仍可能成功，但无论使用哪个后端都不会加载 root 管理器模块。
 
 ## 添加内核 profile
 
@@ -36,13 +55,26 @@ LSPrivilege 是一款面向 Android 的模块化内核临时提权工具，用�
 需要 Android NDK、`make`、Gradle 和 ADB。通过 adb shell 运行时会跳过 App 的 seccomp 绕过阶段。
 
 ```sh
-python3 build.py native
+python3 build.py userspace
 python3 build.py profiles
 adb push build/native/lsprivilege /data/local/tmp/lsprivilege
 adb push "build/kernel-profiles/<release>.bin" /data/local/tmp/profile.bin
 adb shell chmod 755 /data/local/tmp/lsprivilege
 adb shell /data/local/tmp/lsprivilege --load-prebuilt-profile /data/local/tmp/profile.bin
 ```
+
+</details>
+
+<details>
+<summary>编译 DirtyWrap 内核模块</summary>
+
+需要 Docker 及本地 DDK 镜像。`python3 build.py kernel` 默认编译全部后端和 KMI；`--module cve_2026_145930` 选择一个后端（其全部 KMI），`--kmi android16-6.12` 选择一个 KMI，两者同时使用则选中单个目标。
+
+```sh
+python3 build.py kernel --module cve_2026_145930 --kmi android16-6.12
+```
+
+本地 DDK 镜像按 `io.ddk.kernel.src` 标签自动匹配，每个 KMI 必须恰好匹配一个镜像；命令不会自动拉取镜像。产物保留在 `build/dirtywrap/`。`python3 build.py apk` 仅打包该目录中已编译好的模块，不会触发内核模块编译。
 
 </details>
 
@@ -76,3 +108,8 @@ build/extract/release/lsprivilege-extract OTA.zip --format conf --out profile.co
 - [NebuSec/CyberMeowfia](https://github.com/NebuSec/CyberMeowfia)
 - [JoinChang/ghostlock-oneplus](https://github.com/JoinChang/ghostlock-oneplus)
 - [x-spy/CVE-2026-43499-popsicle](https://github.com/x-spy/CVE-2026-43499-popsicle)
+
+DirtyWrap 后端致谢：
+
+- DirtyWrap 研究：[agus.red/DirtyWrap](https://agus.red/DirtyWrap)（Juan Agustin Niccolini / @agusnicco）。
+- 本仓库的 DirtyWrap 后端为独立洁净室实现；来源说明见 [NOTICE](NOTICE)。仓库未内置任何上游 DirtyWrap 源码或预编译产物。

@@ -278,9 +278,9 @@ v2 是唯一版本：Kotlin 与 native 版本绑定，不做旧版本兼容解�
   presence 由键是否出现表达（缺席 ≠ 提供的 0）；值为 u64 原始位型（有符号为
   二补数），不做 clamp；只写/接受**当前 route** 的 `route.*` section；非 `cve_2026_43499`
   后端的私有参数通过 `backend.<name>` section 传输；未知 section/键忽略；重复键
-  last-wins。`frontend`、`backend`、`middleware` 承载各组件的 wire ID。权威
-  section/键表在 `userspace/core/profile/binary.cpp`（`kSections`），`NativeProfile.kt`
-  的对象 section 必须逐字对齐。
+  last-wins。`frontend`、`backend`、`middleware` 承载各组件的 wire ID。
+  权威 section/键表在 `userspace/core/profile/binary.cpp`（`kSections`），
+  `NativeProfile.kt` 的对象 section 必须逐字对齐。
 - App 调用：direct 与 Shizuku 均通过 `--lsprivilege-app-call` 从 **stdin** 传入
   profile，不写入 `active-profile.bin`。命令行运行时，
   `--load-prebuilt-profile <bin>` 从导出的 PRIV1 文件读取。
@@ -352,14 +352,27 @@ v2（见第 9 节），v1 路径仅在 Kotlin 侧且自包含。
 
 - **标识与管线（`id` / `pipeline`）**：以 `id` 为主键（附带展示名 `title`），显式
   声明 `pipeline { frontend, backend, route, fallback }`。
-- **声明式匹配（`match`）**：基于用户态可采集的设备特征匹配，不必写死 `release`
-  （支持 `uname_exact`、`kernel_min`/`kernel_max`、`kmi`、`sdk_min`/`sdk_max`、
-  `security_patch_max`、`exclude_brands` 或 `any = true`）。
+- **声明式匹配（`match`）**：基于用户态可采集的设备特征匹配，不必写死 `release`。
+  `kernels = [{ kmi, min, max }]` 按 KMI 声明内核版本范围：`min`/`max` 为可选闭区间
+  边界（省略表示无界），同一 KMI 的多条记录按 OR 合并，其余已填写字段按 AND 合并。
+  其他字段包括 `uname_exact`、`sdk_min`/`sdk_max`、`security_patch_max`、
+  `exclude_brands` 或 `any = true`。声明 `kernels` 时，设备 KMI/版本未知或无法解析
+  会拒绝匹配；设备安全补丁为空仍不拒绝。
 - **策略元数据（`strategy`）**：声明 `tier`（`exact_verified` / `generic` /
   `experimental`）、`priority`、`auto_probe`、`stop_chain_on_dirty` 与
-  `recommend_shizuku`。
+  `recommend_shizuku`。未固定策略的自动队列中，`auto_probe = true` 是唯一执行开关
+  （不按 tier 排除）；`auto_probe = false` 仅在手动固定时运行，固定策略可运行时单独执行。
 - **后端私有区（`config`）**：存放后端自有配置项，不要求提供 `task_struct`、`cred`
   或 `offset` 块；非 `cve_2026_43499` 后端的数值/布尔配置会编码到 PRIV1 v2 的
   `backend.<name>` section 中。
+- **前置条件（`requires`）**：可选顶层列表，元素为前置条件 token
+  （`requires = [ "ktls_enabled" ]`）；格式错误或未知 token 会导致校验失败。
+  App 在启动时执行一次环境探测并缓存结果（kTLS 探测：
+  `socket(AF_INET, SOCK_STREAM, 0)` 后调用
+  `setsockopt(fd, IPPROTO_TCP, TCP_ULP, "tls", sizeof("tls"))`；成功或
+  `ENOTCONN` 表示 kTLS 已启用，`ENOENT`/`ENOPROTOOPT` 表示未启用），
+  在匹配阶段即拒绝前置条件未满足的策略，因此不会将其显示为可运行方案或加入
+  执行队列；native 执行阶段不再重复探测环境。DirtyWrap（`cve_2026_145930`）要求
+  `ktls_enabled`。
 - **索引扩展**：`index.conf` 在精确 `profiles` 之外可附带 `strategies` 列表；存量
   `schema_version = 1` 文件在读取时自动归一化到同一内部模型，无需修改原文件。

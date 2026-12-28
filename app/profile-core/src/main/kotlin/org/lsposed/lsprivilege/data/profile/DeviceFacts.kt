@@ -36,6 +36,8 @@ data class DeviceFacts(
     val securityPatch: String = "",
     val brand: String = "",
     val socName: String = "",
+    /** Requirement bits satisfied by the one-time startup environment probe. */
+    val satisfiedRequirements: ULong = 0uL,
 ) {
     val kernelVersion: KernelVersion? = KernelVersion.parse(unameRelease)
 

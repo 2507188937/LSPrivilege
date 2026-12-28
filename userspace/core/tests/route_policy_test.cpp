@@ -80,6 +80,14 @@ int32_t main(void) {
     static_assert(RoutePolicy<SelectPolicy> && RoutePolicy<TcpPolicy> &&
                   RoutePolicy<MulticastPolicy>);
 
+    /* NoMiddlewarePolicy is a pure tag: not a route policy, not in the
+     * registry, and not selectable via RouteKind::Auto. */
+    static_assert(NoMiddlewarePolicy::kind == RouteKind::Auto);
+    static_assert(NoMiddleware<NoMiddlewarePolicy>);
+    static_assert(!RoutePolicy<NoMiddlewarePolicy>);
+    static_assert(!MiddlewarePolicy<NoMiddlewarePolicy>);
+    static_assert(std::variant_size_v<RoutePolicyVariant> == 3);
+
     const profile::TargetProfile select_profile = profile_with(profile::kRouteSelectStack, 0);
     const profile::TargetProfile tcp_profile = profile_with(profile::kRouteTcpZerocopy, 0);
     const profile::TargetProfile mcast_profile = profile_with(profile::kRouteMulticastWaiter, 0);

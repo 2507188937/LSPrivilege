@@ -11,7 +11,7 @@
  * declarations.
  */
 
-#include "common.h"
+#include "profile/model.h"
 #include "support/status.hpp"
 
 #include <cstdint>

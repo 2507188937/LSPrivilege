@@ -1,10 +1,11 @@
 #ifndef LSPRIVILEGE_VICTIM_PROCESS_HPP
 #define LSPRIVILEGE_VICTIM_PROCESS_HPP
 
-#include "common.h"
 #include "session/victim_context.hpp"
 
+#include <cstdint>
 #include <optional>
+#include <sys/types.h>
 
 namespace lsprivilege::session::victim {
     /* Verification contexts handed to retry_write_stage callbacks. */

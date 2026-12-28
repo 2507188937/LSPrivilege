@@ -84,6 +84,8 @@ android {
             kotlin.directories.add(buildInfoSrc.get().asFile.absolutePath)
             // Native binaries staged by root build.py (never written into src/main/jniLibs).
             jniLibs.directories.add(repoBuildDir.dir("jniLibs").asFile.absolutePath)
+            // Source-built DirtyWrap artifacts staged by root build.py; optional on clean checkouts.
+            assets.directories.add(repoBuildDir.dir("dirtywrap/apk-assets").asFile.absolutePath)
         }
     }
     val properties = Properties()

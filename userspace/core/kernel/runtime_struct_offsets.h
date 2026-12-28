@@ -1,6 +1,7 @@
 #ifndef RUNTIME_STRUCT_OFFSETS_H
 #define RUNTIME_STRUCT_OFFSETS_H
 
+#include "kernel/target.h"
 #include "profile/model.h"
 #include "session/exploit_session.hpp"
 

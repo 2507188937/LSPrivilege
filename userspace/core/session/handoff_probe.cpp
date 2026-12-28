@@ -1,5 +1,6 @@
 #include "session/handoff_probe.hpp"
 
+#include "platform/selinux.hpp"
 #include "support/native_resource.hpp"
 
 #include <array>
@@ -47,11 +48,9 @@ namespace lsprivilege::session {
         /* Module init re-enforces at the very end of kernelsu_init; a denied read or
  * the value '1' both mean enforcing here. */
         bool read_enforce_enforcing() noexcept {
-            support::UniqueFd fd(open("/sys/fs/selinux/enforce", O_RDONLY | O_CLOEXEC));
-            if (!fd.valid()) return true;
-            std::array < char, 4 > buffer{};
-            const ssize_t n = read(fd.get(), buffer.data(), buffer.size());
-            return n > 0 && buffer[0] == '1';
+            const platform::EnforceStatus status = platform::read_enforce();
+            return status == platform::EnforceStatus::OpenFailed ||
+                   status == platform::EnforceStatus::Enforcing;
         }
 
         bool scan_loaded_modules(bool *is_apatch) noexcept {

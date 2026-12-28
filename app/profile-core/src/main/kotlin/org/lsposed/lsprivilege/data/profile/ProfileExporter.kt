@@ -95,8 +95,9 @@ object ProfileExporter {
             val descriptor = SchemaNormalizer.parse(parsed, StrategySource.BUILTIN_GENERIC, file)
                 ?: error("$file is not a valid schema v1/v2 strategy")
             require(descriptor.id == id) { "index/file strategy id mismatch for $file" }
+            val runtimeRelease = descriptor.match.unameExact ?: id
             val merged = ProfileMerger.resolveMerged(
-                deviceRelease = id,
+                deviceRelease = runtimeRelease,
                 builtin = parsed,
                 imported = null,
                 overrides = null,
@@ -116,7 +117,7 @@ object ProfileExporter {
             }
             val bytes = NativeProfileDocument.fromStrategy(
                 descriptor = descriptor,
-                runtimeRelease = id,
+                runtimeRelease = runtimeRelease,
                 resolvedProfile = merged,
             ) { path -> ProfileResolver.nativeValue(merged, route, fallbackTo, path) }.toBinary()
             File(staging, "$id.bin").writeBytes(bytes)

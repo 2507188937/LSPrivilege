@@ -11,6 +11,7 @@ import org.lsposed.lsprivilege.BuildConfig
 import org.lsposed.lsprivilege.BuildInfo
 import org.lsposed.lsprivilege.data.ManagerScanner
 import org.lsposed.lsprivilege.data.ota.OtaPayloadExtractor
+import org.lsposed.lsprivilege.data.component.BackendKind
 import org.lsposed.lsprivilege.data.profile.BackendCapabilities
 import org.lsposed.lsprivilege.data.profile.BackendRegistry
 import org.lsposed.lsprivilege.data.profile.Cve2026_43499Spec
@@ -50,7 +51,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Android implementation of the domain repository. All platform I/O lives here. */
 class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
-    private companion object {
+    internal companion object {
         const val OffsetsFileName = "offsets.conf"
         const val LegacyOffsetsFileName = "offsets.json"
         const val UserProfilesDirectoryName = "user_profiles"
@@ -71,6 +72,21 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
         const val DirtyBootFileName = ".lsprivilege_dirty_boot.json"
         /** Clean preflight rejection exit code (safe to advance probe queue). */
         const val CleanSkipExitCode = 6
+        /** Clean attempt failure exit code (recovered clean; safe to advance probe queue). */
+        const val CleanFailureExitCode = 7
+
+        /** Only nonzero exits outside the clean contract lock the boot until reboot. */
+        fun recordsDirtyBoot(exitCode: Int): Boolean =
+            exitCode != 0 &&
+                exitCode != CleanSkipExitCode &&
+                exitCode != CleanFailureExitCode
+
+        fun probeOutcomeForExitCode(exitCode: Int): ProbeOutcome = when (exitCode) {
+            0 -> ProbeOutcome.Succeeded
+            CleanSkipExitCode -> ProbeOutcome.CleanSkip("preflight rejected (exit $exitCode)")
+            CleanFailureExitCode -> ProbeOutcome.CleanFailure("clean failure (exit $exitCode)")
+            else -> ProbeOutcome.DirtyFailure(exitCode, "exit code $exitCode")
+        }
 
         /* U01-S14: per-run KernelSU log name; the resolved path travels to
          * the native process via LSPRIVILEGE_KSU_LOG. */
@@ -97,6 +113,7 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
     private val offsetsFile get() = File(filesDir, OffsetsFileName)
     private val builtinProfiles = BuiltinProfileCatalog(appContext)
     private val assetConfigLoader = AssetConfigLoader(appContext)
+    private val dirtyWrapArtifactStager = DirtyWrapArtifactStager(appContext)
     private val userProfileStore = UserProfileStore(
         directory = File(filesDir, UserProfilesDirectoryName),
         assetLoader = assetConfigLoader,
@@ -255,6 +272,7 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
         securityPatch = Build.VERSION.SECURITY_PATCH.orEmpty(),
         brand = Build.BRAND.orEmpty(),
         socName = socName,
+        satisfiedRequirements = EnvironmentProbe.satisfiedRequirements,
     )
 
     private fun lastSucceededStrategyFor(release: String): String? {
@@ -605,7 +623,7 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
             if (exitCode == 0) {
                 clearDirtyBoot()
                 if (single != null) recordSucceededStrategy(release, single.id)
-            } else if (exitCode != CleanSkipExitCode) {
+            } else if (recordsDirtyBoot(exitCode)) {
                 markDirtyBoot(single?.id ?: release, "exit code $exitCode")
             }
             return exitCode
@@ -635,20 +653,17 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
                 }
             },
         ) { candidate ->
-            val code = executeSingleAttempt(
-                descriptor = candidate.descriptor,
-                release = release,
-                pair = pair,
-                useShizuku = useShizuku,
-                archivedLog = archivedLog,
-                debugDir = debugDir,
-                writeSidecar = writeSidecar,
+            probeOutcomeForExitCode(
+                executeSingleAttempt(
+                    descriptor = candidate.descriptor,
+                    release = release,
+                    pair = pair,
+                    useShizuku = useShizuku,
+                    archivedLog = archivedLog,
+                    debugDir = debugDir,
+                    writeSidecar = writeSidecar,
+                ),
             )
-            when (code) {
-                0 -> ProbeOutcome.Succeeded
-                CleanSkipExitCode -> ProbeOutcome.CleanSkip("preflight rejected (exit $code)")
-                else -> ProbeOutcome.DirtyFailure(code, "exit code $code")
-            }
         }
         val winner = session.succeeded
         return when {
@@ -697,6 +712,7 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
                 config = config,
                 profileBlob = profileBlob,
                 runSteps = backendSpec.runSteps,
+                backendKind = backendSpec.kind,
                 backendToken = backendSpec.kind.token,
                 strategyId = strategyId,
                 onLog = archivedLog,
@@ -889,6 +905,7 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
         config: ProfileConfig,
         profileBlob: ByteArray?,
         runSteps: List<String>,
+        backendKind: BackendKind,
         backendToken: String,
         strategyId: String,
         onLog: (String) -> Unit,
@@ -937,6 +954,14 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
                 resolvedBlob = NativeProfileDocument.patchSafeMode(resolvedBlob) ?: resolvedBlob
             }
             dumpRuntimeProfile(onLog, writeSidecar, release, pair, resolvedBlob)
+            try {
+                if (dirtyWrapArtifactStager.stageIfNeeded(workDir, backendKind, resolvedBlob)) {
+                    onLog("<k> DirtyWrap artifacts staged in ${workDir.absolutePath}")
+                }
+            } catch (error: DirtyWrapArtifactException) {
+                onLog("<s> error: ${error.message}")
+                return CleanSkipExitCode
+            }
             val ksuOffset = AtomicLong()
             val nativeOffset = AtomicLong()
             val processRef = AtomicReference<Process?>(null)

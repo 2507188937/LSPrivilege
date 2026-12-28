@@ -28,6 +28,8 @@ namespace lsprivilege::session::frontend {
 
     struct UmhForwardPolicy final {
         static constexpr runtime::FrontendKind kind = runtime::FrontendKind::UmhForward;
+
+        [[nodiscard]] static StageResult run(ExploitSession &session, const VictimChain &chain);
     };
 
     static_assert(RootChildPolicy::kind == runtime::frontend::RootChildFrontend::kind);
@@ -35,7 +37,7 @@ namespace lsprivilege::session::frontend {
     static_assert(runtime::FrontendIdentity<RootChildPolicy>);
     static_assert(runtime::FrontendExecution<RootChildPolicy>);
     static_assert(runtime::FrontendIdentity<UmhForwardPolicy>);
-    static_assert(!runtime::FrontendExecution<UmhForwardPolicy>);
+    static_assert(runtime::FrontendExecution<UmhForwardPolicy>);
 } // namespace lsprivilege::session::frontend
 
 #endif

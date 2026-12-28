@@ -23,20 +23,51 @@ enum class StrategySource(val sortRank: Int) {
     BUILTIN_GENERIC(10),
 }
 
+/**
+ * Prerequisites a schema v2 strategy declares in its top-level `requires`
+ * list. Each token maps to one bit reported by the one-time startup
+ * environment probe; matching rejects candidates missing a required bit.
+ */
+enum class StrategyRequirement(val token: String, val bit: ULong) {
+    KTLS_ENABLED("ktls_enabled", 1uL),
+    ;
+
+    fun isSatisfiedBy(facts: DeviceFacts): Boolean =
+        (facts.satisfiedRequirements and bit) != 0uL
+
+    companion object {
+        fun fromToken(token: String?): StrategyRequirement? = entries.firstOrNull { it.token == token }
+    }
+}
+
 sealed interface MatchOutcome {
     data class Matched(val reason: String) : MatchOutcome
     data class Rejected(val reason: String) : MatchOutcome
 }
 
+/** One per-KMI kernel version range; omitted bounds are unbounded and inclusive. */
+data class KernelRange(
+    val kmi: String,
+    val min: String? = null,
+    val max: String? = null,
+)
+
+private data class ParsedKernelRange(
+    val kmi: String,
+    val min: KernelVersion?,
+    val max: KernelVersion?,
+    val rawMin: String?,
+    val rawMax: String?,
+)
+
 /**
  * Declarative frontend matching rule for a schema v2 strategy (or normalized
- * v1 exact profile). All populated constraints are AND-ed together.
+ * v1 exact profile). Populated constraints are AND-ed; `kernels` entries with
+ * the same KMI are OR-ed.
  */
 data class StrategyMatchRule(
     val unameExact: String? = null,
-    val kernelMin: String? = null,
-    val kernelMax: String? = null,
-    val kmi: List<String> = emptyList(),
+    val kernels: List<KernelRange> = emptyList(),
     val sdkMin: Int? = null,
     val sdkMax: Int? = null,
     val securityPatchMax: String? = null,
@@ -51,36 +82,61 @@ data class StrategyMatchRule(
                 MatchOutcome.Rejected("uname mismatch")
             }
         }
+        val declared = kernels.isNotEmpty() || sdkMin != null || sdkMax != null ||
+            securityPatchMax != null || excludeBrands.isNotEmpty() || any
+        if (!declared) return MatchOutcome.Rejected("empty match rule")
+
         val reasons = mutableListOf<String>()
-        val ver = facts.kernelVersion
-        if (kernelMin != null) {
-            val min = KernelVersion.parse(kernelMin)
-                ?: return MatchOutcome.Rejected("invalid kernel_min: $kernelMin")
-            if (ver == null || ver < min) {
-                return MatchOutcome.Rejected("kernel ${ver ?: "unknown"} < $min")
+        if (kernels.isNotEmpty()) {
+            val parsedRanges = ArrayList<ParsedKernelRange>(kernels.size)
+            for (range in kernels) {
+                val kmi = range.kmi.trim()
+                if (!KmiRegex.matches(kmi)) {
+                    return MatchOutcome.Rejected("invalid kernels.kmi: ${range.kmi}")
+                }
+                val min = range.min?.let { text ->
+                    if (text.isBlank()) {
+                        return MatchOutcome.Rejected("invalid kernels.min: $text")
+                    }
+                    KernelVersion.parse(text)
+                        ?: return MatchOutcome.Rejected("invalid kernels.min: $text")
+                }
+                val max = range.max?.let { text ->
+                    if (text.isBlank()) {
+                        return MatchOutcome.Rejected("invalid kernels.max: $text")
+                    }
+                    val parsed = KernelVersion.parse(text)
+                        ?: return MatchOutcome.Rejected("invalid kernels.max: $text")
+                    // Treat "6.18" (no patch component) as covering the whole 6.18.x line.
+                    if (text.count { it == '.' } < 2) {
+                        KernelVersion(parsed.major, parsed.minor, Int.MAX_VALUE)
+                    } else {
+                        parsed
+                    }
+                }
+                if (min != null && max != null && min > max) {
+                    return MatchOutcome.Rejected("invalid kernels range for $kmi")
+                }
+                parsedRanges += ParsedKernelRange(kmi, min, max, range.min, range.max)
             }
-            reasons += ">=$kernelMin"
-        }
-        if (kernelMax != null) {
-            val max = KernelVersion.parse(kernelMax)
-                ?: return MatchOutcome.Rejected("invalid kernel_max: $kernelMax")
-            // Treat "6.18" (no patch component) as covering the whole 6.18.x line.
-            val ceiling = if (kernelMax.count { it == '.' } < 2) {
-                KernelVersion(max.major, max.minor, Int.MAX_VALUE)
-            } else {
-                max
-            }
-            if (ver == null || ver > ceiling) {
-                return MatchOutcome.Rejected("kernel ${ver ?: "unknown"} > $kernelMax")
-            }
-            reasons += "<=$kernelMax"
-        }
-        if (kmi.isNotEmpty()) {
-            val actualKmi = facts.kmi
-            if (actualKmi == null || actualKmi !in kmi) {
-                return MatchOutcome.Rejected("kmi ${actualKmi ?: "unknown"} not in $kmi")
+            val actualKmi = facts.kmi ?: return MatchOutcome.Rejected("kmi unknown")
+            val actualVersion = facts.kernelVersion
+                ?: return MatchOutcome.Rejected("kernel version unknown")
+            val matched = parsedRanges.firstOrNull { range ->
+                val minOk = range.min?.let { actualVersion >= it } ?: true
+                val maxOk = range.max?.let { actualVersion <= it } ?: true
+                range.kmi == actualKmi && minOk && maxOk
+            } ?: run {
+                val knownKmi = parsedRanges.any { it.kmi == actualKmi }
+                return if (knownKmi) {
+                    MatchOutcome.Rejected("kernel $actualVersion outside $actualKmi range")
+                } else {
+                    MatchOutcome.Rejected("kmi $actualKmi not in ${kernels.map { it.kmi }}")
+                }
             }
             reasons += "kmi=$actualKmi"
+            matched.rawMin?.let { reasons += ">=$it" }
+            matched.rawMax?.let { reasons += "<=$it" }
         }
         if (sdkMin != null && facts.sdkInt > 0 && facts.sdkInt < sdkMin) {
             return MatchOutcome.Rejected("sdk ${facts.sdkInt} < $sdkMin")
@@ -100,11 +156,12 @@ data class StrategyMatchRule(
                 return MatchOutcome.Rejected("brand ${facts.brand} excluded")
             }
         }
-        if (reasons.isEmpty() && !any && sdkMin == null && sdkMax == null && excludeBrands.isEmpty()) {
-            return MatchOutcome.Rejected("empty match rule")
-        }
         val label = if (reasons.isEmpty()) "generic fallback" else reasons.joinToString(", ")
         return MatchOutcome.Matched(label)
+    }
+
+    private companion object {
+        val KmiRegex = Regex("""^android\d+-\d+\.\d+$""")
     }
 }
 
@@ -126,6 +183,7 @@ data class StrategyDescriptor(
     val source: StrategySource,
     val sourceFile: String? = null,
     val rawProfile: ValueMap? = null,
+    val requirements: Set<StrategyRequirement> = emptySet(),
 ) {
     val pipelineAvailable: Boolean
         get() = ComponentAvailability.frontendAvailable(frontend) &&
@@ -137,6 +195,7 @@ data class StrategyCandidate(
     val descriptor: StrategyDescriptor,
     val matchOutcome: MatchOutcome,
     val lastSucceeded: Boolean = false,
+    val unmetRequirements: Set<StrategyRequirement> = emptySet(),
 ) {
     val isMatched: Boolean get() = matchOutcome is MatchOutcome.Matched
 
@@ -157,10 +216,19 @@ object StrategyRanker {
         lastSucceededId: String? = null,
     ): List<StrategyCandidate> = descriptors
         .map { desc ->
+            val match = desc.match.evaluate(facts)
+            val unmet = desc.requirements.filterNot { it.isSatisfiedBy(facts) }.toSet()
+            val outcome = if (match is MatchOutcome.Matched && unmet.isNotEmpty()) {
+                val tokens = unmet.map { it.token }.sorted().joinToString(", ")
+                MatchOutcome.Rejected("requires $tokens")
+            } else {
+                match
+            }
             StrategyCandidate(
                 descriptor = desc,
-                matchOutcome = desc.match.evaluate(facts),
+                matchOutcome = outcome,
                 lastSucceeded = lastSucceededId != null && desc.id == lastSucceededId,
+                unmetRequirements = unmet,
             )
         }
         .sortedWith(CandidateComparator)
@@ -168,8 +236,8 @@ object StrategyRanker {
     /**
      * Builds the ordered execution queue:
      * - When [pinnedStrategyId] is set, only that runnable strategy runs.
-     * - Otherwise all runnable strategies with `autoProbe == true` (excluding
-     *   experimental tier unless explicitly pinned) run in ranked order.
+     * - Otherwise all runnable strategies with `autoProbe == true` run in
+     *   ranked order; tier is not an implicit opt-in or exclusion.
      */
     fun buildQueue(
         evaluated: List<StrategyCandidate>,
@@ -178,11 +246,7 @@ object StrategyRanker {
         if (pinnedStrategyId != null) {
             return evaluated.filter { it.descriptor.id == pinnedStrategyId && it.isRunnable }
         }
-        return evaluated.filter {
-            it.isRunnable &&
-                it.descriptor.autoProbe &&
-                it.descriptor.tier != StrategyTier.EXPERIMENTAL
-        }
+        return evaluated.filter { it.isRunnable && it.descriptor.autoProbe }
     }
 
     private val CandidateComparator = compareByDescending<StrategyCandidate> { it.isRunnable }

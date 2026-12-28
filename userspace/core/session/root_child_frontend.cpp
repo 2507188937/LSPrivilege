@@ -11,7 +11,9 @@
 #include "route/route_api.hpp"
 #include "session/exploit_session.hpp"
 #include "session/handoff_probe.hpp"
+#include "support/logging.h"
 
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cerrno>
